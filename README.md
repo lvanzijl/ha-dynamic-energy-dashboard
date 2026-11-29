@@ -124,3 +124,5 @@ De pakketteringscontrole en lokale API-tests vervangen geen productievalidatie v
 
 
 Visuele controle omvat periodewissels, eigen datumbereik, legenda, balken/vlakken, zoom, toetsenborddetails, sluiten van details, standaard laden na herladen en behoud van de bestaande dashboards. Bedieningsdoelen zijn minimaal 44 px. Er is geen fysieke tablet-touchtest of onafhankelijke meterijking uitgevoerd. Volledige HTTP/WebSocket-netwerkprofilering is niet aangetoond; er waren geen waargenomen browserconsolefouten tijdens de controles.
+
+Als voor een oudere dag helemaal geen vijfminutenstatistieken meer beschikbaar zijn, probeert de gedeelde loader de behouden uurstatistieken. De kaart vermeldt dan uurintervallen. Ontbrekende delen blijven onbekend; uren worden nooit tot fictieve kwartieren verdeeld.

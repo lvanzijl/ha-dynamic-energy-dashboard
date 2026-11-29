@@ -44,6 +44,10 @@ export async function loadDashboardHistory(data: NativeData, snapshot: Snapshot,
   // Discard API boundary rows that straddle requests; never prorate a cumulative interval.
   const rows = Object.fromEntries(ids.map(id => [id, groups.flatMap((g, index) => (g[id] ?? []).filter(r =>
     r.start >= plan[index]!.range.start && r.end <= plan[index]!.range.end)).sort((a,b) => a.start-b.start)]));
+  // Short-term statistics expire; use retained hours without inventing quarters.
+  if(resolution==='15minute'&&Object.values(rows).every(list=>list.length===0)) {
+    return loadDashboardHistory(data,snapshot,target,'hour',zone);
+  }
   const bins = intervals(target, resolution, zone), result = historical(snapshot, target, bins, rows);
   const binFlows = bins.map(bin => historicalSources(snapshot, bin, rows));
   const good = result.bins.flatMap((b, i) => b.result.household.value !== null ? [binFlows[i]!] : []);

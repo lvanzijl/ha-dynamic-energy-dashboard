@@ -49,3 +49,9 @@ test('daily coarse boundary follows the installation timezone through a 23-hour 
  const plan=queryPlan({start,end:midnight+900_000},'day','Europe/Amsterdam');
  assert.equal(plan[0].range.end-plan[0].range.start,23*3_600_000);assert.equal(plan[1].range.start,midnight);
 });
+test('expired short-term statistics fall back to retained measured hours with honest resolution',async()=>{
+ const calls=[];const data={async statistics(ids,span,period){calls.push(period);return Object.fromEntries(ids.map(id=>[id,period==='5minute'?[]:[{start:span.start,end:span.end,change:id==='sensor.gi'?2:id==='sensor.c'?1:0}]]));}};
+ const h=await loadDashboardHistory(data,snapshot,{start:0,end:3600000},'15minute','UTC');
+ assert.deepEqual(calls,['5minute','hour']);assert.equal(h.resolution,'hour');
+ assert.equal(h.result.bins.length,1);assert.equal(h.result.totals.household.value,2);
+});
