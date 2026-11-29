@@ -12,11 +12,12 @@ const result=balance(flows,[{id:'a',energy:measure(3)},{id:'b',energy:measure(0)
 const history=results=>({range,resolution:'15minute',coverage:1,flows,knownFlows:flows,binFlows:results.map(()=>flows),result:{bins:results.map(result=>({range,result})),totals:results[0],knownSubtotal:results[0]}});
 const view=h=>({history:h,snapshot:{consumers},zone:'UTC'});
 
-test('legend identifies zero, unknown, partial and unrenderable consumers without fabricating energy',()=>{
+test('legend omits accepted partial-history suffix while preserving zero, unknown and unrenderable states',()=>{
  assert.equal(consumerLegend(history([result]),consumers)[1].state,'0 kWh');
  const unknown=balance(flows,[{id:'a',energy:measure(null)}]);
  assert.equal(consumerLegend(history([unknown]),consumers)[0].state,'onbekend');
- assert.equal(consumerLegend(history([result,unknown]),consumers)[0].state,'deels onbekend');
+ assert.equal(consumerLegend(history([result,unknown]),consumers)[0].state,'');
+ assert.equal(unknown.allocations[0].energy.value,null);
  const invalid=balance({...flows,gridImport:measure(1)},[{id:'a',energy:measure(3)}]);
  assert.equal(consumerLegend(history([invalid]),consumers)[0].state,'niet tekenbaar');
  assert.equal(consumerLegend(history([result]),[...consumers,{id:'future',bindings:[]}]).length,2);

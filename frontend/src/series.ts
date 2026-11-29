@@ -24,7 +24,7 @@ export function consumerLegend(history: DashboardHistory, consumers: Consumer[])
     const unknown = allocations.some(a => a.energy.value === null);
     const positive = allocations.some(a => a.energy.value !== null && a.energy.value > 0);
     const drawable = bins.some(b => stackParts(b.result)?.some(p => p.id === consumer.id && p.value > 0));
-    const state = unknown ? positive ? 'deels onbekend' : 'onbekend' : positive ? drawable ? '' : 'niet tekenbaar' : '0 kWh';
+    const state = unknown ? positive ? '' : 'onbekend' : positive ? drawable ? '' : 'niet tekenbaar' : '0 kWh';
     return [{ id: consumer.id, ...seriesStyle(consumer.id, consumers), state }];
   });
 }
