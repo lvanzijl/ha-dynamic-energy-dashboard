@@ -4,7 +4,8 @@ import { loadLatestRolling, type HAState } from './data/pipeline.ts';
 import { customDays, period, previous, type Preset } from './data/periods.ts';
 import type { Range } from './data/model.ts';
 import { HistoryChart } from './chart.ts';
-import { summaries, historicalView, liveView, equipmentView, type ViewData, type Equipment } from './view.ts';
+import { summaries, historicalView, liveView, equipmentView, vehicleView, type ViewData, type Equipment } from './view.ts';
+import { loadVehicleAttributions } from './data/vehicles.ts';
 import { styles } from './styles.ts';
 import { esc, date, icon } from './format.ts';
 
@@ -73,9 +74,12 @@ export class DynamicEnergyDashboard extends HTMLElement {
         shouldLoad&&before?loadDashboardHistory(this.native,snapshot,before,res,this.zone).catch(()=>null):Promise.resolve(this.view?.previous??null),
       ]);
       if(generation!==this.generation||!this.connected)return;
-      this.view={snapshot,history,day,rolling,previous:prior,zone:this.zone};this.lastKey=key;this.root.querySelector('#error')!.innerHTML='';
+      const vehicles=await loadVehicleAttributions(this.currentHass,this.config.entry_id,this.native,snapshot,history,now,this.zone);
+      if(generation!==this.generation||!this.connected)return;
+      this.view={snapshot,history,day,rolling,previous:prior,zone:this.zone,vehicles};this.lastKey=key;this.root.querySelector('#error')!.innerHTML='';
       if(shouldLoad){this.chart?.destroy();this.root.querySelector('#historical')!.innerHTML=historicalView(this.view);
-        this.chart=new HistoryChart(this.root.querySelector('canvas')!,this.root.querySelector('.tooltip')!,history,snapshot.consumers,this.zone);}
+        this.chart=new HistoryChart(this.root.querySelector('canvas')!,this.root.querySelector('.tooltip')!,history,snapshot.consumers,this.zone,vehicles);}
+      else {this.chart?.setVehicles(vehicles);const panel=this.root.querySelector('#vehicle-analysis');if(panel)panel.innerHTML=vehicleView(this.view);}
       this.root.querySelector('#summaries')!.innerHTML=summaries(this.view);this.renderLive();this.root.querySelector('#announcement')!.textContent='Meetgegevens bijgewerkt';
       if(!this.auxLoaded){this.auxLoaded=true;void this.discoverEquipment(snapshot);}
     }catch(error){if(generation===this.generation)this.showError(error);}finally{if(generation===this.generation)this.busy=false;}

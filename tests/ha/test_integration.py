@@ -417,3 +417,92 @@ async def test_manual_registration_and_reused_meter_keep_distinct_consumer_histo
     assert before["color"] != after["color"]
 
 
+@pytest.mark.asyncio
+async def test_vehicle_metadata_is_private_atomic_and_restores_old_backups(env, monkeypatch):
+    import json
+    env.sensor("ev", labelled=True)
+    runtime = await started(env)
+    env.hass.data.setdefault(DOMAIN, {})[env.entry.entry_id] = runtime
+    consumer = values(runtime)[0]
+    records = {"sessions": [{"number": 42, "valid": True, "_identity": "synthetic-private-token"}]}
+    monkeypatch.setattr(runtime.peblar_sessions, "read", AsyncMock(return_value=records))
+    old_backup = runtime._export(now_ms())
+    old_backup.pop("vehicles")  # Existing 0.1.0 backups remain readable.
+    revision = runtime.registry.export()["revision"]
+    payload = {"consumerId": consumer["id"], "sessionNumber": 42, "name": "Private car"}
+    await runtime.mutate("vehicle", payload, revision)
+    assert runtime.registry.export()["revision"] == revision + 1
+    assert values(runtime) == old_backup["registry"]["consumers"]
+    assert "synthetic-private-token" not in json.dumps(runtime._export(now_ms()))
+    profile = runtime.snapshot(now_ms()-1000, now_ms())["vehicleProfiles"][0]
+    assert set(profile) == {"id", "consumerId", "name"}
+    with pytest.raises(ValueError, match="reload"):
+        await runtime.mutate("vehicle", payload, revision)
+    with pytest.raises(ValueError, match="this consumer"):
+        await runtime.mutate("vehicle", {"consumerId": "other", "removeId": profile["id"]}, revision+1)
+    saved = runtime.vehicles.export()
+    monkeypatch.setattr(runtime.store, "async_save", AsyncMock(side_effect=OSError("fixture disk failure")))
+    with pytest.raises(OSError):
+        await runtime.mutate("vehicle", {**payload, "name": "Failed rename"}, revision+1)
+    assert runtime.vehicles.export() == saved
+    monkeypatch.undo()
+    await runtime.restore(old_backup, revision+1)
+    assert runtime.vehicles.public() == []
+
+
+@pytest.mark.asyncio
+async def test_peblar_existing_runtime_client_contract_and_fail_closed(env):
+    from custom_components.dynamic_energy_dashboard.vehicles import PeblarSessions
+    vendor = config_entry("peblar", {})
+    await env.hass.config_entries.async_add(vendor)
+    client = SimpleNamespace(meter_history=AsyncMock())
+    vendor.runtime_data = SimpleNamespace(authorization_coordinator=SimpleNamespace(peblar=client))
+    meter = er.async_get(env.hass).async_get_or_create("sensor", "peblar", "synthetic-charger", config_entry=vendor)
+    consumer = {"category": "ev", "bindings": [{"energyEntity": meter.entity_id, "end": None}]}
+    assert PeblarSessions(env.hass).source(consumer)[2] is client
+    vendor.runtime_data = SimpleNamespace(changed_contract=True)
+    with pytest.raises(ValueError, match="may have changed"):
+        PeblarSessions(env.hass).source(consumer)
+    consumer["category"] = "appliance"
+    with pytest.raises(ValueError, match="active EV"):
+        PeblarSessions(env.hass).source(consumer)
+
+
+@pytest.mark.asyncio
+async def test_vehicle_options_accept_integer_selector_and_remove_profile(env, monkeypatch):
+    env.sensor("ev", labelled=True)
+    runtime = await started(env)
+    env.hass.data.setdefault(DOMAIN, {})[env.entry.entry_id] = runtime
+    consumer = values(runtime)[0]
+    monkeypatch.setattr(runtime.peblar_sessions, "read", AsyncMock(return_value={"sessions": [
+        {"number": 42, "valid": True, "_identity": "synthetic-private-token"}]}))
+    options = OptionsFlow()
+    options.hass, options.handler = env.hass, env.entry.entry_id
+    await options.async_step_consumer({"consumerId": consumer["id"], "operation": "vehicle"})
+    assert (await options.async_step_edit({"sessionNumber": float("inf"), "name": "Invalid"}))["errors"]
+    assert (await options.async_step_edit({"sessionNumber": 42.0, "name": "Private car"}))["type"] == "create_entry"
+    profile = runtime.vehicles.public()[0]
+    await options.async_step_consumer({"consumerId": consumer["id"], "operation": "vehicle_remove"})
+    assert (await options.async_step_edit({"removeId": profile["id"]}))["type"] == "create_entry"
+    assert runtime.vehicles.public() == []
+
+
+@pytest.mark.asyncio
+async def test_vehicle_read_permissions_and_vendor_errors_are_sanitized(env, monkeypatch):
+    env.sensor("ev", labelled=True)
+    runtime = await started(env)
+    env.hass.data.setdefault(DOMAIN, {})[env.entry.entry_id] = runtime
+    consumer = values(runtime)[0]
+    responses = []
+    viewer = SimpleNamespace(is_admin=False, permissions=SimpleNamespace(check_entity=lambda *_: False))
+    connection = SimpleNamespace(user=viewer, send_result=lambda *a: responses.append(a), send_error=lambda *a: responses.append(a))
+    msg = {"id": 1, "entry_id": env.entry.entry_id, "consumer_id": consumer["id"], "start": now_ms()-1000, "end": now_ms()}
+    monkeypatch.setattr(runtime.peblar_sessions, "public", AsyncMock(side_effect=ValueError("secret fixture card token")))
+    with pytest.raises(Unauthorized):
+        await websocket.vehicle_sessions.__wrapped__(env.hass, connection, msg)
+    assert not responses
+    viewer.permissions.check_entity = lambda *_: True
+    await websocket.vehicle_sessions.__wrapped__(env.hass, connection, msg)
+    assert responses == [(1, "sessions_unavailable", "Peblar session identification unavailable")]
+
+

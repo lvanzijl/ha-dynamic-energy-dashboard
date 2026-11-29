@@ -76,6 +76,8 @@
           "consumerId": "Verbruiker",
           "operation": "Bewerking",
           "energyEntity": "Energiesensor",
+          "sessionNumber": "Sessienummer van deze auto",
+          "removeId": "Auto",
           "powerEntity": "Vermogenssensor (optioneel)",
           "name": "Naam",
           "icon": "Pictogram",
@@ -97,6 +99,7 @@
     },
     "abort": {
       "no_consumers": "Er zijn nog geen geregistreerde verbruikers.",
+      "no_vehicles": "Er zijn nog geen auto's aan deze verbruiker gekoppeld.",
       "consumer_missing": "Deze verbruiker bestaat niet meer.",
       "invalid_operation": "Deze bewerking wordt niet ondersteund."
     }
@@ -109,7 +112,9 @@
         "baseline": "Eerder meetbegin onderbouwen",
         "replace": "Energiemeter vervangen",
         "disable": "Uitschakelen in dit overzicht",
-        "enable": "Opnieuw inschakelen"
+        "enable": "Opnieuw inschakelen",
+        "vehicle": "Auto koppelen via laadsessie",
+        "vehicle_remove": "Autokoppeling verwijderen"
       }
     }
   }

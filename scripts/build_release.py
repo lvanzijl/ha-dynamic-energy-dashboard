@@ -28,8 +28,10 @@ def publication_files(repository, root=ROOT):
         root / "tests" / "model" / "energy.test.mjs", root / "tests" / "model" / "pipeline.test.mjs",
         root / "tests" / "model" / "dashboard.test.mjs", root / "tests" / "model" / "view.test.mjs",
         root / "tests" / "model" / "series.test.mjs",
+        root / "tests" / "model" / "vehicles.test.mjs",
         root / "tests" / "model" / "bundle.test.mjs",
         root / "tests" / "companion" / "test_metadata.py", root / "tests" / "ha" / "test_integration.py",
+        root / "tests" / "ha" / "test_vehicles.py",
         root / "tests" / "release" / "test_package.py",
         root / "scripts" / "build_release.py", root / ".github" / "workflows" / "validate.yml",
     ]

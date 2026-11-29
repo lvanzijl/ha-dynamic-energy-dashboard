@@ -19,6 +19,7 @@ from .configuration import bind_sources, meter, sensor, source_entities, validat
 from .const import CHECKPOINT_SECONDS, DOMAIN, STORE_VERSION
 from .quality import QualityLog
 from .registry import ConsumerRegistry
+from .vehicles import PeblarSessions, VehicleProfiles
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,6 +34,8 @@ class Runtime:
         self.store = Store(hass, STORE_VERSION, DOMAIN, private=True, atomic_writes=True)
         self.lock = asyncio.Lock()
         self.registry = ConsumerRegistry(saved["registry"] if saved else None)
+        self.vehicles = VehicleProfiles(saved.get("vehicles")) if saved else VehicleProfiles()
+        self.peblar_sessions = PeblarSessions(hass)
         self.quality = QualityLog(now_ms(), saved["quality"] if saved else None)
         self.units = deepcopy(saved.get("units", {})) if saved else {}
         self.source_history = deepcopy(saved.get("sourceHistory", [])) if saved else []
@@ -98,7 +101,7 @@ class Runtime:
             _LOGGER.exception("Consumer metadata reconciliation failed")
 
     def _export(self, at, registry=None):
-        return {"schemaVersion": 1, "registry": (registry or self.registry).export(),
+        return {"schemaVersion": 1, "registry": (registry or self.registry).export(), "vehicles": self.vehicles.export(),
                 "quality": self.quality.export(at), "units": deepcopy(self.units),
                 "sourceHistory": deepcopy(self.source_history),
                 "configuration": dict(self.entry.options or self.entry.data)}
@@ -118,6 +121,7 @@ class Runtime:
             if self._source_signature(saved["sourceHistory"][-1]) != self._source_signature(self.source_history[-1]):
                 raise ValueError("Backup belongs to different sources; configure matching sources first")
             candidate = ConsumerRegistry(saved["registry"])
+            vehicles = VehicleProfiles(saved.get("vehicles"))
             data = candidate.export()
             data["revision"] = max(data["revision"], revision) + 1
             candidate = ConsumerRegistry(data)
@@ -129,8 +133,10 @@ class Runtime:
                 raise ValueError("Invalid unit metadata")
             exported = self._export(now_ms(), candidate)
             exported.update(quality=quality.export(now_ms()), units=units, sourceHistory=history)
+            exported["vehicles"] = vehicles.export()
             await self.store.async_save(exported)
             self.registry, self.quality, self.units, self.source_history = candidate, quality, units, history
+            self.vehicles = vehicles
         await self.reconcile()
 
     async def _checkpoint(self, _=None):
@@ -344,19 +350,48 @@ class Runtime:
                   "sources": deepcopy(self.sources), "sourceHistory": deepcopy(self.source_history),
                   "sourceRegistryIds": refs, "quality": self.quality.snapshot(start, end, at),
                   "observedFrom": self.quality.observed_from, "dataThrough": at,
-                  "issues": list(self.source_issues), "freshness": "not_independently_verified"}
+                  "issues": list(self.source_issues), "freshness": "not_independently_verified",
+                  "vehicleProfiles": self.vehicles.public()}
         if admin:
             result["pending"] = dict(self.pending)
         return result
 
     async def mutate(self, operation, payload, revision):
+        enrollment = None
+        if operation == "vehicle" and "sessionNumber" in payload:
+            if type(payload["sessionNumber"]) is not int:
+                raise ValueError("Invalid session number")
+            consumer = next((c for c in self.registry.export()["consumers"] if c["id"] == payload.get("consumerId")), None)
+            if consumer is None:
+                raise ValueError("Unknown EV consumer")
+            at = now_ms()
+            try:
+                records = await self.peblar_sessions.read(consumer, at - 7 * 86400000, at)
+            except Exception:
+                raise ValueError("Peblar session reader unavailable") from None
+            enrollment = next((s for s in records["sessions"] if s["number"] == payload["sessionNumber"] and s["valid"]), None)
+            if enrollment is None or not enrollment["_identity"]:
+                raise ValueError("No identified, valid session found")
         async with self.lock:
             if type(revision) is not int or revision != self.registry.export()["revision"]:
                 raise ValueError("Metadata changed; reload before editing")
             candidate, at = ConsumerRegistry(self.registry.export()), now_ms()
             updated_units = deepcopy(self.units)
+            vehicles = VehicleProfiles(self.vehicles.export())
             consumer_id = payload.get("consumerId")
-            if operation in {"register", "replace", "enable"}:
+            if operation == "vehicle":
+                if enrollment is not None:
+                    vehicles.assign(consumer_id, enrollment["_identity"], payload.get("name"))
+                elif isinstance(payload.get("removeId"), str):
+                    if not any(p["id"] == payload["removeId"] and p["consumerId"] == consumer_id for p in vehicles.public()):
+                        raise ValueError("Unknown vehicle for this consumer")
+                    vehicles.remove(payload["removeId"])
+                else:
+                    raise ValueError("A vehicle needs a session number or removal identifier")
+                data = candidate.export()
+                data["revision"] += 1
+                candidate = ConsumerRegistry(data)
+            elif operation in {"register", "replace", "enable"}:
                 energy_entity = payload["energyEntity"]
                 entry = sensor(self.hass, energy_entity, "energy", numeric=True)
                 if any(entry.id in version["refs"].values() for version in self.source_history):
@@ -402,9 +437,11 @@ class Runtime:
                 raise ValueError("Unsupported metadata operation")
             exported = self._export(now_ms(), candidate)
             exported["units"] = updated_units
+            exported["vehicles"] = vehicles.export()
             await self.store.async_save(exported)
             self.registry = candidate
             self.units = updated_units
+            self.vehicles = vehicles
         await self.reconcile()
         return {"consumerId": consumer_id, "revision": self.registry.export()["revision"]}
 

@@ -61,6 +61,30 @@ def export(hass, connection, msg):
 
 
 @websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/vehicle_sessions", vol.Required("entry_id"): str,
+    vol.Required("consumer_id"): str, vol.Required("start"): vol.Any(int, float),
+    vol.Required("end"): vol.Any(int, float),
+})
+@websocket_api.async_response
+async def vehicle_sessions(hass, connection, msg):
+    runtime = runtime_for(hass, msg["entry_id"])
+    user = connection.user
+    if user is None or any(not user.permissions.check_entity(entity_id, POLICY_READ) for entity_id in runtime.required_entities()):
+        raise Unauthorized
+    consumer = next((c for c in runtime.registry.export()["consumers"] if c["id"] == msg["consumer_id"]), None)
+    if consumer is None:
+        connection.send_error(msg["id"], "invalid_consumer", "Unknown EV consumer")
+        return
+    try:
+        result = await runtime.peblar_sessions.public(consumer, runtime.vehicles, msg["start"], msg["end"])
+    except Exception:
+        # Vendor errors may contain response bodies. Do not reveal card IDs or credentials.
+        connection.send_error(msg["id"], "sessions_unavailable", "Peblar session identification unavailable")
+    else:
+        connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/restore", vol.Required("entry_id"): str,
     vol.Required("revision"): int, vol.Required("backup"): dict, vol.Required("confirm"): True,
 })
@@ -80,6 +104,6 @@ async def restore(hass, connection, msg):
 
 @callback
 def register(hass):
-    for command in (snapshot, mutate, export, restore):
+    for command in (snapshot, mutate, export, restore, vehicle_sessions):
         websocket_api.async_register_command(hass, command)
 

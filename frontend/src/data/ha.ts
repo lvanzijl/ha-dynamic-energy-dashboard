@@ -20,6 +20,7 @@ export interface Snapshot {
   freshness?: string;
   sourceRegistryIds?: Record<string, string>;
   sourceHistory?: { start: number; end: number | null; sources: SourceConfig; refs: Record<string, string> }[];
+  vehicleProfiles?: { id: string; consumerId: string; name: string }[];
 }
 interface Metadata {
   statistic_id: string; has_sum: boolean; unit_class?: string;

@@ -87,7 +87,9 @@
           "evidence": "Evidence for the measurement period",
           "confirm": "Confirm disabling",
           "scopeKey": "Independent meter channel (optional)",
-          "scopeEvidence": "Evidence for the independent channel"
+          "scopeEvidence": "Evidence for the independent channel",
+          "sessionNumber": "Session number for this vehicle",
+          "removeId": "Vehicle"
         }
       }
     },
@@ -98,7 +100,8 @@
     "abort": {
       "no_consumers": "No consumers are registered yet.",
       "consumer_missing": "This consumer no longer exists.",
-      "invalid_operation": "This operation is not supported."
+      "invalid_operation": "This operation is not supported.",
+      "no_vehicles": "No vehicles are assigned to this consumer."
     }
   },
   "selector": {
@@ -109,7 +112,9 @@
         "baseline": "Establish an earlier measurement baseline",
         "replace": "Replace the energy meter",
         "disable": "Disable in this overview",
-        "enable": "Enable again"
+        "enable": "Enable again",
+        "vehicle": "Assign vehicle from a charging session",
+        "vehicle_remove": "Remove vehicle assignment"
       }
     }
   }

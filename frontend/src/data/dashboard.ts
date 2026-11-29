@@ -9,6 +9,7 @@ export interface DashboardHistory {
   range: Range; resolution: Resolution; result: HistoricalResult;
   flows: Sources; knownFlows: Sources | null; binFlows: Sources[];
   numericalComplete: boolean; coverage: number;
+  rows?: Record<string, StatisticRow[]>;
 }
 const keys = ['gridImport', 'gridExport', 'solar', 'batteryCharge', 'batteryDischarge'] as const;
 const sourceSum = (parts: Sources[]): Sources => Object.fromEntries(keys.map(k => [k, sum(parts.map(p => p[k]))])) as unknown as Sources;
@@ -52,7 +53,7 @@ export async function loadDashboardHistory(data: NativeData, snapshot: Snapshot,
   const binFlows = bins.map(bin => historicalSources(snapshot, bin, rows));
   const good = result.bins.flatMap((b, i) => b.result.household.value !== null ? [binFlows[i]!] : []);
   const duration = result.bins.reduce((n,b) => n + (b.result.household.value !== null ? b.range.end-b.range.start : 0), 0);
-  return { range: target, resolution, result, binFlows, flows: sourceSum(binFlows), knownFlows: good.length ? sourceSum(good) : null,
+  return { range: target, resolution, result, rows, binFlows, flows: sourceSum(binFlows), knownFlows: good.length ? sourceSum(good) : null,
     numericalComplete: result.totals.household.value !== null && result.totals.unallocated.value !== null &&
       result.totals.allocations.every(a => a.energy.value !== null), coverage: duration/(target.end-target.start) };
 }

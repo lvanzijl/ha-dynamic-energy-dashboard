@@ -4,10 +4,12 @@ import { rank, sum, type Balance, type Measure, type Sources } from './data/mode
 import type { Snapshot } from './data/ha.ts';
 import { color, esc, energy, icon, num, pct, power, clock, date, issueText } from './format.ts';
 import { chartSeries, consumerLegend } from './series.ts';
+import { currentVehicle, type VehicleAttribution } from './data/vehicles.ts';
 
 export interface ViewData {
   snapshot: Snapshot; history: DashboardHistory; day: DashboardHistory | null;
   previous: DashboardHistory | null; rolling: Awaited<ReturnType<typeof loadLatestRolling>> | null; zone: string;
+  vehicles?: VehicleAttribution[];
 }
 export interface Equipment { soc: (string|null)[]; evStatus: string[] }
 const tone = { solar:'#f5c65c',grid:'#71b7ec',battery:'#b69af7',home:'#8dd5c2',unallocated:chartSeries.__unallocated.color };
@@ -60,8 +62,13 @@ export function historicalView(v:ViewData):string {
     <details class="quality"><summary>Meetkwaliteit${issues.length?' · beperkt':''}</summary><p>${esc(issueText(issues)||'Geen geregistreerde onderbrekingen in deze periode.')}</p><p>Overig verbruik is het gemeten totaal min afzonderlijk gemeten verbruikers. Ontbreken verbruikersmetingen, dan blijft de verdeling onbekend. Een onderbreking wordt niet als nul verwerkt. Verbruik vóór plaatsing van een meter blijft onderdeel van overig verbruik.</p></details></section>
     <section class="panel"><div class="panel-head"><div><h2>Verdeling verbruik</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'}</p></div></div>${b&&parts&&b.unallocated.value!==null&&b.allocations.every(a=>a.energy.value!==null)?donut(v,b)+(issues.some(i=>['negative_unallocated','negative_household','children_exceed_parent'].includes(i))?'<p class="warning">Afwijkende intervallen · zie meetkwaliteit.</p>':''):empty('Verdeling onvolledig door ontbrekende of tegenstrijdige metingen.')}</section>
     <section class="panel rank-panel"><div class="panel-head"><div><h2>Gemeten verbruikers</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'} · aflopend verbruik</p></div><span class="muted">${v.snapshot.consumers.length} geregistreerd</span></div>${b?ranking(v,b):empty('Geen volledig meetbaar huishoudinterval.')}</section></div>
+    <div id="vehicle-analysis">${vehicleView(v)}</div>
     <div class="equipment" id="equipment"></div>
     <div class="footnote"><span>Vermogen in W / kW · energie in kWh · ${esc(v.zone)}</span><span>Laatste uur en livewaarden volgen hun eigen meetmoment.</span></div>`;
+}
+export function vehicleView(v:ViewData):string {
+  if(!v.vehicles?.length)return '';
+  return v.vehicles.map(data=>`<section class="panel vehicle-panel"><div class="panel-head"><div><h2>EV-verbruik per auto</h2><p>${data.complete?'Geselecteerde periode':'Subtotaal · bekende EV-intervallen'} · toewijzing via laadpas</p></div><span class="muted">EV-totaal ${energy(data.total)}</span></div><div class="vehicle-breakdown">${data.profiles.map(p=>`<div><span>${icon('mdi:car')}${esc(p.name)}</span><strong>${energy(data.totals[p.id])}</strong></div>`).join('')}<div><span>${icon('mdi:car-question')}Auto onbekend</span><strong>${energy(data.unknown)}</strong></div></div>${!data.available?'<p class="warning">Autoherkenning niet beschikbaar.</p>':''}${data.unknown.value!==null&&data.unknown.value>0?'<p class="muted">Onbekende pas of niet eenduidig meetinterval.</p>':''}</section>`).join('');
 }
 function donut(v:ViewData,b:Balance):string {
   const parts=stackParts(b)!;const total=b.household.value!;
@@ -97,7 +104,10 @@ export function equipmentView(v:ViewData,states:Record<string,HAState|undefined>
   const soc=equipment.soc.map((id,i)=>{const state=id?states[id]:undefined;const n=state&&state.state!==''&&state.attributes.unit_of_measurement==='%'&&Number.isFinite(Number(state.state))?Number(state.state):null;return `<span>Batterij ${i+1}: ${n!==null&&n>=0&&n<=100?num(n)+'%':'onbekend'}</span>`;}).join('');
   const translations:Record<string,string>={suspended:'Laden onderbroken',charging:'Aan het laden',error:'Foutmelding',fault:'Storing',invalid:'Ongeldige status',no_ev_connected:'Geen auto aangesloten'};
   const status=equipment.evStatus.map(id=>states[id]?.state).filter(s=>typeof s==='string'&&!['unknown','unavailable'].includes(s as string)).map(s=>translations[String(s)]??String(s));
+  const noVehicle=equipment.evStatus.some(id=>states[id]?.state==='no_ev_connected');
+  const vehicleNames=(v.vehicles??[]).map(data=>currentVehicle(data,at));
+  const vehicleLabel=v.vehicles?.length&&!noVehicle?`<p class="vehicle-current">${icon('mdi:car')} Huidige sessie: ${esc(vehicleNames.filter(Boolean).join(' · ')||'Auto onbekend')}</p>`:'';
   return card('Zonnepanelen','mdi:solar-power',tone.solar,power(f.solar),`<span>Vandaag ${energy(df?.solar)}</span><span>Eigen Enphase-meting</span>`)+
     card('Thuisbatterijen','mdi:battery-charging',tone.battery,power(netBattery(f)),`<span>Vandaag laden ${energy(df?.batteryCharge)}</span><span>Ontladen ${energy(df?.batteryDischarge)}</span>`,`<div class="soc">${soc||'<span>Laadtoestand onbekend</span>'}</div>`)+
-    card('Peblar laadpaal','mdi:ev-station','#38BDF8',power(ev),`<span>Vandaag ${energy(d?categoryEnergy(v.snapshot,d.result.totals,'ev'):null)}</span><span>Onderdeel huishouden</span>`,status.length?`<p class="muted">${esc(status.join(' · '))}</p>`:'');
+    card('Peblar laadpaal','mdi:ev-station','#38BDF8',power(ev),`<span>Vandaag ${energy(d?categoryEnergy(v.snapshot,d.result.totals,'ev'):null)}</span><span>Onderdeel huishouden</span>`,vehicleLabel+(status.length?`<p class="muted">${esc(status.join(' · '))}</p>`:''));
 }

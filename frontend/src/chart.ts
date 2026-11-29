@@ -2,13 +2,16 @@ import { stackParts, type DashboardHistory } from './data/dashboard.ts';
 import type { Consumer } from './data/ha.ts';
 import { esc, num, pct, clock, date, issueText } from './format.ts';
 import { chartSeries, seriesStyle } from './series.ts';
+import type { VehicleAttribution } from './data/vehicles.ts';
 
 export class HistoryChart {
   private canvas: HTMLCanvasElement; private tooltip: HTMLElement; private observer: ResizeObserver;
   private history: DashboardHistory; private consumers: Consumer[]; private zone: string;
   hidden = new Set<string>(); mode: 'bar'|'area' = 'bar'; totalLine = true;
   private start = 0; private end: number; private selected = -1; private pinned = false;
-  constructor(canvas: HTMLCanvasElement, tooltip: HTMLElement, history: DashboardHistory, consumers: Consumer[], zone: string) {
+  private vehicles:VehicleAttribution[];
+  constructor(canvas: HTMLCanvasElement, tooltip: HTMLElement, history: DashboardHistory, consumers: Consumer[], zone: string, vehicles:VehicleAttribution[]=[]) {
+    this.vehicles=vehicles;
     this.canvas=canvas;this.tooltip=tooltip;this.history=history;this.consumers=consumers;this.zone=zone;this.end=history.result.bins.length;
     this.observer=new ResizeObserver(()=>this.draw());this.observer.observe(canvas);
     canvas.onpointermove=e=>{if(!this.pinned && e.pointerType!=='touch')this.point(e);};
@@ -30,6 +33,7 @@ export class HistoryChart {
     this.selected=-1;this.pinned=false;this.tooltip.hidden=true;this.draw();
   }
   toggle(id:string){this.hidden.has(id)?this.hidden.delete(id):this.hidden.add(id);this.draw();}
+  setVehicles(vehicles:VehicleAttribution[]){this.vehicles=vehicles;if(this.selected>=0)this.showTooltip();}
   get hasHiddenEnergy(){return this.history.result.bins.some(b=>stackParts(b.result,this.hidden)?.some(p=>p.kind==='hidden'&&p.value>0));}
   private tone(id:string){return seriesStyle(id,this.consumers).color;}
   private point(e:PointerEvent){const box=this.canvas.getBoundingClientRect();const fraction=(e.clientX-box.left-43)/(box.width-55);
@@ -41,7 +45,7 @@ export class HistoryChart {
     this.tooltip.dataset.pinned=String(this.pinned);
     this.tooltip.innerHTML=`${this.pinned?'<button class="close-tooltip" data-close-tooltip aria-label="Sluit intervaldetails">Sluiten</button>':''}<strong>${esc(date(bin.range.start,this.zone,true))}<br>tot ${esc(date(bin.range.end,this.zone,true))}</strong>`+
       row(chartSeries.__total.label,`${num(result.household.value)} kWh`)+result.allocations.map(a=>row(this.consumers.find(c=>c.id===a.id)?.name??a.id,
-        `${num(a.energy.value)} kWh · ${pct(a.share)}`,this.tone(a.id))).join('')+
+        `${num(a.energy.value)} kWh · ${pct(a.share)}`,this.tone(a.id))+this.vehicleRows(a.id,bin.range)).join('')+
       row(chartSeries.__unallocated.label,`${num(result.unallocated.value)} kWh`,this.tone('__unallocated'))+
       (result.unresolved.value?row(chartSeries.__unresolved.label,`${num(result.unresolved.value)} kWh`,this.tone('__unresolved')):'')+
       `<hr>`+row('Zon',`${num(flows.solar.value)} kWh`)+row('Netafname / teruglevering',`${num(flows.gridImport.value)} / ${num(flows.gridExport.value)} kWh`)+
@@ -49,6 +53,12 @@ export class HistoryChart {
       (result.issues.length?`<p class="warning">${esc(issueText(result.issues))}</p>`:'');
     this.tooltip.hidden=false;
     this.canvas.setAttribute('aria-label',`Verbruik ${date(bin.range.start,this.zone,true)} tot ${date(bin.range.end,this.zone,true)}: ${num(result.household.value)} kilowattuur. ${issueText(result.issues)}`);
+  }
+  private vehicleRows(consumerId:string,range:{start:number;end:number}){
+    const data=this.vehicles.find(v=>v.consumerId===consumerId),bin=data?.bins.find(b=>b.start===range.start&&b.end===range.end);
+    if(!data||!bin||bin.total===null)return '';
+    return data.profiles.filter(p=>(bin.energies[p.id]??0)>0).map(p=>`<div class="row vehicle-tooltip"><span>Auto: ${esc(p.name)}</span><span>${num(bin.energies[p.id]!)} kWh</span></div>`).join('')+
+      (bin.unknown>0?`<div class="row vehicle-tooltip"><span>Auto onbekend</span><span>${num(bin.unknown)} kWh</span></div>`:'');
   }
   draw(){
     const canvas=this.canvas,box=canvas.getBoundingClientRect(),width=box.width,height=box.height;

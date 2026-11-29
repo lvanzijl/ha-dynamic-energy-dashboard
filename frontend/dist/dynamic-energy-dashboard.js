@@ -6,7 +6,8 @@ const {loadLatestRolling,} = load("data/pipeline.ts");
 const {customDays,period,previous,} = load("data/periods.ts");
                                              
 const {HistoryChart} = load("chart.ts");
-const {summaries,historicalView,liveView,equipmentView,} = load("view.ts");
+const {summaries,historicalView,liveView,equipmentView,vehicleView,} = load("view.ts");
+const {loadVehicleAttributions} = load("data/vehicles.ts");
 const {styles} = load("styles.ts");
 const {esc,date,icon} = load("format.ts");
 
@@ -75,9 +76,12 @@ class DynamicEnergyDashboard extends HTMLElement {
         shouldLoad&&before?loadDashboardHistory(this.native,snapshot,before,res,this.zone).catch(()=>null):Promise.resolve(this.view?.previous??null),
       ]);
       if(generation!==this.generation||!this.connected)return;
-      this.view={snapshot,history,day,rolling,previous:prior,zone:this.zone};this.lastKey=key;this.root.querySelector('#error') .innerHTML='';
+      const vehicles=await loadVehicleAttributions(this.currentHass,this.config.entry_id,this.native,snapshot,history,now,this.zone);
+      if(generation!==this.generation||!this.connected)return;
+      this.view={snapshot,history,day,rolling,previous:prior,zone:this.zone,vehicles};this.lastKey=key;this.root.querySelector('#error') .innerHTML='';
       if(shouldLoad){this.chart?.destroy();this.root.querySelector('#historical') .innerHTML=historicalView(this.view);
-        this.chart=new HistoryChart(this.root.querySelector('canvas') ,this.root.querySelector('.tooltip') ,history,snapshot.consumers,this.zone);}
+        this.chart=new HistoryChart(this.root.querySelector('canvas') ,this.root.querySelector('.tooltip') ,history,snapshot.consumers,this.zone,vehicles);}
+      else {this.chart?.setVehicles(vehicles);const panel=this.root.querySelector('#vehicle-analysis');if(panel)panel.innerHTML=vehicleView(this.view);}
       this.root.querySelector('#summaries') .innerHTML=summaries(this.view);this.renderLive();this.root.querySelector('#announcement') .textContent='Meetgegevens bijgewerkt';
       if(!this.auxLoaded){this.auxLoaded=true;void this.discoverEquipment(snapshot);}
     }catch(error){if(generation===this.generation)this.showError(error);}finally{if(generation===this.generation)this.busy=false;}
@@ -130,6 +134,7 @@ const {normalize,statisticsEnergy,qualityIssues,} = load("data/energy.ts");
                      
                                              
                                                                                                                
+                                                                       
  
                     
                                                               
@@ -506,6 +511,7 @@ const {local,instant} = load("data/periods.ts");
                                                                  
                                                                   
                                                
+                                        
  
 const keys = ['gridImport', 'gridExport', 'solar', 'batteryCharge', 'batteryDischarge']         ;
 const sourceSum = (parts           )          => Object.fromEntries(keys.map(k => [k, sum(parts.map(p => p[k]))]))                      ;
@@ -549,7 +555,7 @@ async function loadDashboardHistory(data            , snapshot          , target
   const binFlows = bins.map(bin => historicalSources(snapshot, bin, rows));
   const good = result.bins.flatMap((b, i) => b.result.household.value !== null ? [binFlows[i] ] : []);
   const duration = result.bins.reduce((n,b) => n + (b.result.household.value !== null ? b.range.end-b.range.start : 0), 0);
-  return { range: target, resolution, result, binFlows, flows: sourceSum(binFlows), knownFlows: good.length ? sourceSum(good) : null,
+  return { range: target, resolution, result, rows, binFlows, flows: sourceSum(binFlows), knownFlows: good.length ? sourceSum(good) : null,
     numericalComplete: result.totals.household.value !== null && result.totals.unallocated.value !== null &&
       result.totals.allocations.every(a => a.energy.value !== null), coverage: duration/(target.end-target.start) };
 }
@@ -847,13 +853,16 @@ const {stackParts,} = load("data/dashboard.ts");
                                              
 const {esc,num,pct,clock,date,issueText} = load("format.ts");
 const {chartSeries,seriesStyle} = load("series.ts");
+                                                             
 
 class HistoryChart {
           canvas                   ;         tooltip             ;         observer                ;
           history                  ;         consumers            ;         zone        ;
   hidden = new Set        (); mode               = 'bar'; totalLine = true;
           start = 0;         end        ;         selected = -1;         pinned = false;
-  constructor(canvas                   , tooltip             , history                  , consumers            , zone        ) {
+          vehicles                     ;
+  constructor(canvas                   , tooltip             , history                  , consumers            , zone        , vehicles                     =[]) {
+    this.vehicles=vehicles;
     this.canvas=canvas;this.tooltip=tooltip;this.history=history;this.consumers=consumers;this.zone=zone;this.end=history.result.bins.length;
     this.observer=new ResizeObserver(()=>this.draw());this.observer.observe(canvas);
     canvas.onpointermove=e=>{if(!this.pinned && e.pointerType!=='touch')this.point(e);};
@@ -875,6 +884,7 @@ class HistoryChart {
     this.selected=-1;this.pinned=false;this.tooltip.hidden=true;this.draw();
   }
   toggle(id       ){this.hidden.has(id)?this.hidden.delete(id):this.hidden.add(id);this.draw();}
+  setVehicles(vehicles                     ){this.vehicles=vehicles;if(this.selected>=0)this.showTooltip();}
   get hasHiddenEnergy(){return this.history.result.bins.some(b=>stackParts(b.result,this.hidden)?.some(p=>p.kind==='hidden'&&p.value>0));}
           tone(id       ){return seriesStyle(id,this.consumers).color;}
           point(e             ){const box=this.canvas.getBoundingClientRect();const fraction=(e.clientX-box.left-43)/(box.width-55);
@@ -886,7 +896,7 @@ class HistoryChart {
     this.tooltip.dataset.pinned=String(this.pinned);
     this.tooltip.innerHTML=`${this.pinned?'<button class="close-tooltip" data-close-tooltip aria-label="Sluit intervaldetails">Sluiten</button>':''}<strong>${esc(date(bin.range.start,this.zone,true))}<br>tot ${esc(date(bin.range.end,this.zone,true))}</strong>`+
       row(chartSeries.__total.label,`${num(result.household.value)} kWh`)+result.allocations.map(a=>row(this.consumers.find(c=>c.id===a.id)?.name??a.id,
-        `${num(a.energy.value)} kWh · ${pct(a.share)}`,this.tone(a.id))).join('')+
+        `${num(a.energy.value)} kWh · ${pct(a.share)}`,this.tone(a.id))+this.vehicleRows(a.id,bin.range)).join('')+
       row(chartSeries.__unallocated.label,`${num(result.unallocated.value)} kWh`,this.tone('__unallocated'))+
       (result.unresolved.value?row(chartSeries.__unresolved.label,`${num(result.unresolved.value)} kWh`,this.tone('__unresolved')):'')+
       `<hr>`+row('Zon',`${num(flows.solar.value)} kWh`)+row('Netafname / teruglevering',`${num(flows.gridImport.value)} / ${num(flows.gridExport.value)} kWh`)+
@@ -894,6 +904,12 @@ class HistoryChart {
       (result.issues.length?`<p class="warning">${esc(issueText(result.issues))}</p>`:'');
     this.tooltip.hidden=false;
     this.canvas.setAttribute('aria-label',`Verbruik ${date(bin.range.start,this.zone,true)} tot ${date(bin.range.end,this.zone,true)}: ${num(result.household.value)} kilowattuur. ${issueText(result.issues)}`);
+  }
+          vehicleRows(consumerId       ,range                          ){
+    const data=this.vehicles.find(v=>v.consumerId===consumerId),bin=data?.bins.find(b=>b.start===range.start&&b.end===range.end);
+    if(!data||!bin||bin.total===null)return '';
+    return data.profiles.filter(p=>(bin.energies[p.id]??0)>0).map(p=>`<div class="row vehicle-tooltip"><span>Auto: ${esc(p.name)}</span><span>${num(bin.energies[p.id] )} kWh</span></div>`).join('')+
+      (bin.unknown>0?`<div class="row vehicle-tooltip"><span>Auto onbekend</span><span>${num(bin.unknown)} kWh</span></div>`:'');
   }
   draw(){
     const canvas=this.canvas,box=canvas.getBoundingClientRect(),width=box.width,height=box.height;
@@ -995,10 +1011,12 @@ const {rank,sum,} = load("data/model.ts");
                                              
 const {color,esc,energy,icon,num,pct,power,clock,date,issueText} = load("format.ts");
 const {chartSeries,consumerLegend} = load("series.ts");
+const {currentVehicle,} = load("data/vehicles.ts");
 
                            
                                                                               
                                                                                                                  
+                                  
  
                                                                        
 const tone = { solar:'#f5c65c',grid:'#71b7ec',battery:'#b69af7',home:'#8dd5c2',unallocated:chartSeries.__unallocated.color };
@@ -1051,8 +1069,13 @@ function historicalView(v         )        {
     <details class="quality"><summary>Meetkwaliteit${issues.length?' · beperkt':''}</summary><p>${esc(issueText(issues)||'Geen geregistreerde onderbrekingen in deze periode.')}</p><p>Overig verbruik is het gemeten totaal min afzonderlijk gemeten verbruikers. Ontbreken verbruikersmetingen, dan blijft de verdeling onbekend. Een onderbreking wordt niet als nul verwerkt. Verbruik vóór plaatsing van een meter blijft onderdeel van overig verbruik.</p></details></section>
     <section class="panel"><div class="panel-head"><div><h2>Verdeling verbruik</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'}</p></div></div>${b&&parts&&b.unallocated.value!==null&&b.allocations.every(a=>a.energy.value!==null)?donut(v,b)+(issues.some(i=>['negative_unallocated','negative_household','children_exceed_parent'].includes(i))?'<p class="warning">Afwijkende intervallen · zie meetkwaliteit.</p>':''):empty('Verdeling onvolledig door ontbrekende of tegenstrijdige metingen.')}</section>
     <section class="panel rank-panel"><div class="panel-head"><div><h2>Gemeten verbruikers</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'} · aflopend verbruik</p></div><span class="muted">${v.snapshot.consumers.length} geregistreerd</span></div>${b?ranking(v,b):empty('Geen volledig meetbaar huishoudinterval.')}</section></div>
+    <div id="vehicle-analysis">${vehicleView(v)}</div>
     <div class="equipment" id="equipment"></div>
     <div class="footnote"><span>Vermogen in W / kW · energie in kWh · ${esc(v.zone)}</span><span>Laatste uur en livewaarden volgen hun eigen meetmoment.</span></div>`;
+}
+function vehicleView(v         )        {
+  if(!v.vehicles?.length)return '';
+  return v.vehicles.map(data=>`<section class="panel vehicle-panel"><div class="panel-head"><div><h2>EV-verbruik per auto</h2><p>${data.complete?'Geselecteerde periode':'Subtotaal · bekende EV-intervallen'} · toewijzing via laadpas</p></div><span class="muted">EV-totaal ${energy(data.total)}</span></div><div class="vehicle-breakdown">${data.profiles.map(p=>`<div><span>${icon('mdi:car')}${esc(p.name)}</span><strong>${energy(data.totals[p.id])}</strong></div>`).join('')}<div><span>${icon('mdi:car-question')}Auto onbekend</span><strong>${energy(data.unknown)}</strong></div></div>${!data.available?'<p class="warning">Autoherkenning niet beschikbaar.</p>':''}${data.unknown.value!==null&&data.unknown.value>0?'<p class="muted">Onbekende pas of niet eenduidig meetinterval.</p>':''}</section>`).join('');
 }
 function donut(v         ,b        )        {
   const parts=stackParts(b) ;const total=b.household.value ;
@@ -1088,12 +1111,129 @@ function equipmentView(v         ,states                                 ,at    
   const soc=equipment.soc.map((id,i)=>{const state=id?states[id]:undefined;const n=state&&state.state!==''&&state.attributes.unit_of_measurement==='%'&&Number.isFinite(Number(state.state))?Number(state.state):null;return `<span>Batterij ${i+1}: ${n!==null&&n>=0&&n<=100?num(n)+'%':'onbekend'}</span>`;}).join('');
   const translations                      ={suspended:'Laden onderbroken',charging:'Aan het laden',error:'Foutmelding',fault:'Storing',invalid:'Ongeldige status',no_ev_connected:'Geen auto aangesloten'};
   const status=equipment.evStatus.map(id=>states[id]?.state).filter(s=>typeof s==='string'&&!['unknown','unavailable'].includes(s          )).map(s=>translations[String(s)]??String(s));
+  const noVehicle=equipment.evStatus.some(id=>states[id]?.state==='no_ev_connected');
+  const vehicleNames=(v.vehicles??[]).map(data=>currentVehicle(data,at));
+  const vehicleLabel=v.vehicles?.length&&!noVehicle?`<p class="vehicle-current">${icon('mdi:car')} Huidige sessie: ${esc(vehicleNames.filter(Boolean).join(' · ')||'Auto onbekend')}</p>`:'';
   return card('Zonnepanelen','mdi:solar-power',tone.solar,power(f.solar),`<span>Vandaag ${energy(df?.solar)}</span><span>Eigen Enphase-meting</span>`)+
     card('Thuisbatterijen','mdi:battery-charging',tone.battery,power(netBattery(f)),`<span>Vandaag laden ${energy(df?.batteryCharge)}</span><span>Ontladen ${energy(df?.batteryDischarge)}</span>`,`<div class="soc">${soc||'<span>Laadtoestand onbekend</span>'}</div>`)+
-    card('Peblar laadpaal','mdi:ev-station','#38BDF8',power(ev),`<span>Vandaag ${energy(d?categoryEnergy(v.snapshot,d.result.totals,'ev'):null)}</span><span>Onderdeel huishouden</span>`,status.length?`<p class="muted">${esc(status.join(' · '))}</p>`:'');
+    card('Peblar laadpaal','mdi:ev-station','#38BDF8',power(ev),`<span>Vandaag ${energy(d?categoryEnergy(v.snapshot,d.result.totals,'ev'):null)}</span><span>Onderdeel huishouden</span>`,vehicleLabel+(status.length?`<p class="muted">${esc(status.join(' · '))}</p>`:''));
 }
 
-Object.assign(exports,{summaries,historicalView,liveView,equipmentView});
+Object.assign(exports,{summaries,historicalView,vehicleView,liveView,equipmentView});
+},
+"data/vehicles.ts":(exports,load)=>{
+const {measure,} = load("data/model.ts");
+const {queryPlan,} = load("data/dashboard.ts");
+                                                                          
+                                                
+
+                                                                                                                               
+                                  
+                                                                                                                
+ 
+                                                                                                                     
+                                     
+                                                                                                 
+                                                                                        
+                                        
+ 
+
+function parseVehicleSessions(input         , consumerId        )                  {
+  if (!input || typeof input !== 'object') throw new Error('Invalid vehicle session response');
+  const d = input                   ;
+  if (d.consumerId !== consumerId || !/^sensor\.[a-z0-9_]+$/.test(d.energyEntity) ||
+      !Number.isFinite(d.dataThrough) || d.dataThrough < 0 || !Number.isFinite(d.queryStart) || d.queryStart > d.dataThrough || !Array.isArray(d.sessions) || d.sessions.length > 5000) throw new Error('Invalid vehicle session response');
+  const seen = new Set        ();
+  const sessions = d.sessions.map(s => {
+    if (!s || typeof s !== 'object' || !Number.isSafeInteger(s.number) || s.number < 0 || seen.has(s.number) ||
+        !Number.isFinite(s.start) || s.start < 0 || s.start > d.dataThrough ||
+        (s.end !== null && (!Number.isFinite(s.end) || s.end < s.start || s.end > d.dataThrough)) ||
+        typeof s.valid !== 'boolean' || (s.vehicleId !== null && typeof s.vehicleId !== 'string')) throw new Error('Invalid vehicle session');
+    seen.add(s.number);
+    return { number: s.number, start: s.start, end: s.end, valid: s.valid, vehicleId: s.vehicleId };
+  });
+  return { consumerId: d.consumerId, energyEntity: d.energyEntity, dataThrough: d.dataThrough, queryStart: d.queryStart, sessions };
+}
+
+function vehicleForInterval(data                        , interval       , profileIds             )                {
+  if (!data || interval.start < data.queryStart || interval.end > data.dataThrough) return null;
+  const matches = data.sessions.filter(s => s.start < interval.end && (s.end ?? data.dataThrough) > interval.start);
+  if (matches.length !== 1) return null;
+  const s = matches[0] ;
+  return s.valid && s.vehicleId !== null && profileIds.has(s.vehicleId) && s.start <= interval.start &&
+    (s.end ?? data.dataThrough) >= interval.end ? s.vehicleId : null;
+}
+
+function attributeVehicles(snapshot          , consumer          , history                  ,
+  data                        , rows                                )                     {
+  const profiles = (snapshot.vehicleProfiles ?? []).filter(p => p.consumerId === consumer.id).map(p => ({ id: p.id, name: p.name }));
+  const ids = new Set(profiles.map(p => p.id));
+  const totals = Object.fromEntries(profiles.map(p => [p.id, 0]));
+  let total = 0, unknown = 0, known = 0, complete = history.coverage === 1;
+  const useSubtotal = history.result.totals.household.value === null;
+  const bins = history.result.bins.map(bin => {
+    const parent = bin.result.allocations.find(a => a.id === consumer.id)?.energy.value;
+    const energies = Object.fromEntries(profiles.map(p => [p.id, 0]));
+    let remainder = 0;
+    if (parent === null || parent === undefined || parent < 0 || (useSubtotal && bin.result.household.value === null)) {
+      complete = false;
+      return { ...bin.range, energies, unknown: 0, total: null };
+    }
+    known++;
+    total += parent;
+    const binding = consumer.bindings.find(b => b.start <= bin.range.start && (b.end === null || b.end >= bin.range.end));
+    const relevant = binding ? (rows[binding.energyEntity] ?? []).filter(r => r.start >= bin.range.start && r.end <= bin.range.end) : [];
+    let cursor = bin.range.start, growth = 0;
+    const valid = relevant.length > 0 && relevant.every(r => {
+      if (r.start !== cursor || r.end <= r.start || r.change === null || !Number.isFinite(r.change) || r.change < 0) return false;
+      cursor = r.end; growth += r.change; return true;
+    }) && cursor === bin.range.end && Math.abs(growth - parent) <= 1e-8 * Math.max(1, parent);
+    if (valid && data?.energyEntity === binding?.energyEntity) {
+      for (const row of relevant) {
+        const id = vehicleForInterval(data, row, ids);
+        if (id) energies[id]  += row.change ;
+        else remainder += row.change ;
+      }
+    } else remainder = parent;
+    for (const id of ids) totals[id]  += energies[id] ;
+    unknown += remainder;
+    return { ...bin.range, energies, unknown: remainder, total: parent };
+  });
+  const issue = complete ? [] : ['partial_coverage'];
+  return { consumerId: consumer.id, profiles, sessions: data, available: data !== null, complete,
+    bins, total: measure(known ? total : null, issue), unknown: measure(known ? unknown : null, issue),
+    totals: Object.fromEntries(profiles.map(p => [p.id, measure(known ? totals[p.id]  : null, issue)])) };
+}
+
+async function loadVehicleAttributions(connection            , entryId        , data            ,
+  snapshot          , history                  , now        , zone        )                                {
+  const consumers = snapshot.consumers.filter(c => (snapshot.vehicleProfiles ?? []).some(p => p.consumerId === c.id));
+  return Promise.all(consumers.map(async consumer => {
+    const ids = [...new Set(consumer.bindings.filter(b => b.start < history.range.end && (b.end === null || b.end > history.range.start)).map(b => b.energyEntity))];
+    const sessions = connection.callWS         ({ type: 'dynamic_energy_dashboard/vehicle_sessions', entry_id: entryId,
+      consumer_id: consumer.id, start: history.range.start, end: now }).then(r => parseVehicleSessions(r, consumer.id)).catch(() => null);
+    let rows = history.rows ?? {};
+    if (ids.length && ['day','month'].includes(history.resolution)) {
+      try {
+        const plan = queryPlan(history.range, 'hour', zone);
+        const groups = await Promise.all(plan.map(p => data.statistics(ids, p.range, p.period, zone)));
+        rows = Object.fromEntries(ids.map(id => [id, groups.flatMap((g, i) => (g[id] ?? []).filter(r =>
+          r.start >= plan[i] .range.start && r.end <= plan[i] .range.end)).sort((a,b) => a.start-b.start)]));
+      } catch { rows = {}; }
+    }
+    return attributeVehicles(snapshot, consumer, history, await sessions, rows);
+  }));
+}
+
+function currentVehicle(data                    , at        )                {
+  const sessions = data.sessions;
+  if (!sessions || at < sessions.dataThrough || at - sessions.dataThrough > 120000) return null;
+  const open = sessions.sessions.filter(s => s.end === null && s.start <= at);
+  if (open.length !== 1 || !open[0] .valid) return null;
+  return data.profiles.find(p => p.id === open[0] .vehicleId)?.name ?? null;
+}
+
+Object.assign(exports,{parseVehicleSessions,vehicleForInterval,attributeVehicles,loadVehicleAttributions,currentVehicle});
 },
 "styles.ts":(exports,load)=>{
 const styles = `
@@ -1106,6 +1246,7 @@ const styles = `
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 
 .legend>span{display:inline-flex;align-items:center;gap:6px;min-height:32px}.legend [hidden]{display:none}.legend small{font-size:11px}.swatch.line{width:18px;height:0;border-top:2px solid var(--tone);border-radius:0;background:none}.swatch.hatch{background:repeating-linear-gradient(135deg,transparent 0 3px,#11141899 3px 4px),var(--tone)}.swatch.warning{width:14px;height:0;border-top:2px solid var(--tone);border-radius:0;background:none}.chart-warning{display:flex;align-items:center;gap:7px;color:#fca5a5;font-size:12px;margin-top:7px}
+.vehicle-breakdown{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.vehicle-breakdown>div{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0}.vehicle-breakdown>div>span,.vehicle-current{display:flex;align-items:center;gap:7px}.vehicle-breakdown ha-icon,.vehicle-current ha-icon{--mdc-icon-size:20px;color:#aebacb}.vehicle-breakdown strong{white-space:nowrap;font-size:16px}.vehicle-breakdown strong small{font-weight:400}.vehicle-panel>p{margin-top:9px}.vehicle-current{font-size:13px;margin-bottom:7px}.vehicle-tooltip{padding-left:13px!important;color:#aebacb}@container(max-width:850px){.vehicle-breakdown{grid-template-columns:1fr;gap:12px}}#vehicle-analysis:empty{display:none}
 `;
 
 Object.assign(exports,{styles});
