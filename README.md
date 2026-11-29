@@ -45,7 +45,9 @@ Een labelgestuurde verbruiker stopt met toewijzen vanaf het verwijderen van het 
 
 Woningverbruik = netimport + zonneproductie + batterijontlading − netexport − batterijlading.
 
-Niet toegewezen = woningverbruik − de niet-overlappende gemeten toewijzingen. EV-laden zit eenmaal in het woningverbruik; laden van een thuisbatterij is opslag. Beide batterijen worden eerst afzonderlijk op richting gesplitst.
+Overig verbruik = woningverbruik − de niet-overlappende gemeten toewijzingen. EV-laden zit eenmaal in het woningverbruik; laden van een thuisbatterij is opslag. Beide batterijen worden eerst afzonderlijk op richting gesplitst.
+
+De legenda deelt kleuren en labels met de grafiek en tooltip. Overig verbruik is grijs. Verdeling onbekend is amber met arcering: het huishoudtotaal is bekend, maar verbruikersmetingen ontbreken. Dit is geen bevestigd overig verbruik. Een rode streep markeert ontbrekende of tegenstrijdige intervalgegevens; de afzonderlijke waarschuwing is geen verbruikscategorie. Totaal huishouden is een witte lijn met een eigen legendaknop. Verborgen verbruikers blijven als afzonderlijk gearceerd totaal in de stapel staan. Een reeks met nul of onbekende metingen krijgt een expliciete status in de legenda; een nulreeks heeft geen zichtbaar energieoppervlak. Bestaande verbruikerskleuren wijzigen niet.
 
 Historische waarden zijn kWh per uitgelijnd interval; live vermogen is W. Eenheden worden gecontroleerd en van Wh/kWh/MWh of W/kW omgezet. Significante negatieve restwaarden blijven zichtbaar. Er is geen standaard fysiek tolerantiepercentage dat meetproblemen verbergt.
 

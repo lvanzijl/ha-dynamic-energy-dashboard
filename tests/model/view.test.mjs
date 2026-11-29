@@ -11,7 +11,7 @@ const history={range,resolution:'hour',result:{requested:range,bins:[{range,resu
 const v={snapshot:{revision:1,consumers:[consumer],sources:{gridImportEnergy:'sensor.gi',gridExportEnergy:'sensor.ge',solarEnergy:'sensor.pv',gridPower:'sensor.gw',solarPower:'sensor.pw',batteries:[]},quality:{},observedFrom:0},history,previous:null,day:history,rolling:null,zone:'Europe/Amsterdam'};
 test('consumer metadata is escaped in chart, ranking and distribution; no executable markup',()=>{
  const html=historicalView(v);assert.ok(!html.includes('<img'));assert.ok(html.includes('&lt;img'));
- assert.ok(html.includes('data-consumer="c"'));assert.ok(html.includes('Niet toegewezen'));
+ assert.ok(html.includes('data-consumer="c"'));assert.ok(html.includes('Overig verbruik'));
 });
 test('incomplete energy never becomes a zero donut or full-period total',()=>{
  const broken={...result,household:measure(null,['missing_interval']),unallocated:measure(null),issues:['missing_interval']};

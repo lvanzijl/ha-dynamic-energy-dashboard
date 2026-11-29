@@ -41,7 +41,7 @@ class DynamicEnergyDashboard extends HTMLElement {
     if(target.hasAttribute('data-cancel')){this.root.querySelector('form') .hidden=true;return;}
     if(target.hasAttribute('data-retry')){void this.refresh(true);return;}
     if(target.hasAttribute('data-close-tooltip')){this.chart?.close();return;}
-    if(target.dataset.consumer&&this.chart){this.chart.toggle(target.dataset.consumer);target.setAttribute('aria-pressed',String(!this.chart.hidden.has(target.dataset.consumer)));const label=this.root.querySelector             ('[data-hidden-label]');if(label)label.hidden=this.chart.hidden.size===0;return;}
+    if(target.dataset.consumer&&this.chart){this.chart.toggle(target.dataset.consumer);target.setAttribute('aria-pressed',String(!this.chart.hidden.has(target.dataset.consumer)));const label=this.root.querySelector             ('[data-hidden-label]');if(label)label.hidden=!this.chart.hasHiddenEnergy;return;}
     if(target.dataset.chart&&this.chart){const mode=target.dataset.chart;
       if(mode==='bar'||mode==='area'){this.chart.mode=mode;this.root.querySelectorAll('[data-chart="bar"],[data-chart="area"]').forEach(b=>b.setAttribute('aria-pressed',String((b               ).dataset.chart===mode)));this.chart.draw();}
       else if(mode==='total'){this.chart.totalLine=!this.chart.totalLine;target.setAttribute('aria-pressed',String(this.chart.totalLine));this.chart.draw();}
@@ -845,7 +845,8 @@ Object.assign(exports,{local,instant,period,rollingHour,customDays,previous,Peri
 "chart.ts":(exports,load)=>{
 const {stackParts,} = load("data/dashboard.ts");
                                              
-const {esc,color,num,pct,clock,date,issueText} = load("format.ts");
+const {esc,num,pct,clock,date,issueText} = load("format.ts");
+const {chartSeries,seriesStyle} = load("series.ts");
 
 class HistoryChart {
           canvas                   ;         tooltip             ;         observer                ;
@@ -874,7 +875,8 @@ class HistoryChart {
     this.selected=-1;this.pinned=false;this.tooltip.hidden=true;this.draw();
   }
   toggle(id       ){this.hidden.has(id)?this.hidden.delete(id):this.hidden.add(id);this.draw();}
-          tone(id       ){return id==='__unallocated'?'#7c8da4':id==='__unresolved'?'#e8ba6a':id==='__hidden'?'#536b7e':color(this.consumers.find(c=>c.id===id)?.color??'#aebacb');}
+  get hasHiddenEnergy(){return this.history.result.bins.some(b=>stackParts(b.result,this.hidden)?.some(p=>p.kind==='hidden'&&p.value>0));}
+          tone(id       ){return seriesStyle(id,this.consumers).color;}
           point(e             ){const box=this.canvas.getBoundingClientRect();const fraction=(e.clientX-box.left-43)/(box.width-55);
     this.selected=Math.max(this.start,Math.min(this.end-1,this.start+Math.floor(fraction*(this.end-this.start))));this.showTooltip();this.draw();}
           showTooltip(){
@@ -883,10 +885,10 @@ class HistoryChart {
     const row=(name       ,value       ,tone        )=>`<div class="row"><span>${tone?`<i class="swatch" style="--tone:${tone}"></i> `:''}${esc(name)}</span><span>${value}</span></div>`;
     this.tooltip.dataset.pinned=String(this.pinned);
     this.tooltip.innerHTML=`${this.pinned?'<button class="close-tooltip" data-close-tooltip aria-label="Sluit intervaldetails">Sluiten</button>':''}<strong>${esc(date(bin.range.start,this.zone,true))}<br>tot ${esc(date(bin.range.end,this.zone,true))}</strong>`+
-      row('Huishouden',`${num(result.household.value)} kWh`)+result.allocations.map(a=>row(this.consumers.find(c=>c.id===a.id)?.name??a.id,
+      row(chartSeries.__total.label,`${num(result.household.value)} kWh`)+result.allocations.map(a=>row(this.consumers.find(c=>c.id===a.id)?.name??a.id,
         `${num(a.energy.value)} kWh · ${pct(a.share)}`,this.tone(a.id))).join('')+
-      row('Niet toegewezen',`${num(result.unallocated.value)} kWh`,this.tone('__unallocated'))+
-      (result.unresolved.value?row('Onbekend verdeeld',`${num(result.unresolved.value)} kWh`,this.tone('__unresolved')):'')+
+      row(chartSeries.__unallocated.label,`${num(result.unallocated.value)} kWh`,this.tone('__unallocated'))+
+      (result.unresolved.value?row(chartSeries.__unresolved.label,`${num(result.unresolved.value)} kWh`,this.tone('__unresolved')):'')+
       `<hr>`+row('Zon',`${num(flows.solar.value)} kWh`)+row('Netafname / teruglevering',`${num(flows.gridImport.value)} / ${num(flows.gridExport.value)} kWh`)+
       row('Batterij laden / ontladen',`${num(flows.batteryCharge.value)} / ${num(flows.batteryDischarge.value)} kWh`)+
       (result.issues.length?`<p class="warning">${esc(issueText(result.issues))}</p>`:'');
@@ -911,9 +913,9 @@ class HistoryChart {
         ctx.fillRect(start+gap/2,yy,Math.max(.2,w/count-gap),hh);
         if(part.kind==='unresolved'||part.kind==='hidden'){ctx.save();ctx.beginPath();ctx.rect(start+gap/2,yy,w/count-gap,hh);ctx.clip();ctx.strokeStyle='#11141899';ctx.lineWidth=1;
           for(let dx=start-h;dx<start+w/count;dx+=7){ctx.beginPath();ctx.moveTo(dx,yy+hh);ctx.lineTo(dx+hh,yy);ctx.stroke();}ctx.restore();}base+=part.value;}
-      }else{ctx.fillStyle='#e8ba6a';ctx.fillRect(start+1,top+h-4,Math.max(1,w/count-2),3);}
+      }else{ctx.strokeStyle=chartSeries.__incomplete.color;ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(start+1,top+h-7);ctx.lineTo(start+Math.max(2,w/count-1),top+h-7);ctx.stroke();}
     });
-    if(this.totalLine){ctx.strokeStyle='#e9f2fc';ctx.lineWidth=1.4;ctx.beginPath();let active=false;
+    if(this.totalLine){ctx.strokeStyle=chartSeries.__total.color;ctx.lineWidth=1.4;ctx.beginPath();let active=false;
       bins.forEach((bin,index)=>{const v=bin.result.household.value;if(v===null||v<0){active=false;return;}const xx=x(index)+w/count/2,yy=y(v);active?ctx.lineTo(xx,yy):ctx.moveTo(xx,yy);active=true;});ctx.stroke();}
     const labels=Math.max(2,Math.min(7,Math.floor(w/90)));ctx.fillStyle='#aebacb';ctx.textAlign='center';
     for(let i=0;i<labels;i++){const index=Math.round(i*(count-1)/(labels-1)),bin=bins[index];if(!bin)continue;
@@ -952,19 +954,56 @@ const issueText = (issues          )         => {
 
 Object.assign(exports,{esc,color,num,energy,power,pct,date,clock,icon,issueText});
 },
+"series.ts":(exports,load)=>{
+const {stackParts,} = load("data/dashboard.ts");
+                                             
+const {color} = load("format.ts");
+
+const chartSeries = {
+  __unallocated: { label: 'Overig verbruik', color: '#7c8da4', marker: 'fill', description: 'Gemeten huishoudelijk verbruik min afzonderlijk gemeten verbruikers.' },
+  __unresolved: { label: 'Verdeling onbekend', color: '#e8ba6a', marker: 'hatch', description: 'Huishoudelijk verbruik is bekend, maar ontbrekende verbruikersmetingen verhinderen de verdeling.' },
+  __hidden: { label: 'Verborgen verbruikers', color: '#536b7e', marker: 'hatch', description: 'Samengevoegd gemeten verbruik van uitgeschakelde legendareeksen; blijft onderdeel van het totaal.' },
+  __total: { label: 'Totaal huishouden', color: '#e9f2fc', marker: 'line', description: 'Totaallijn; wordt niet nogmaals opgeteld bij de stapel.' },
+  __incomplete: { label: 'Meetgegevens onvolledig', color: '#f87171', marker: 'warning', description: 'Waarschuwingsmarkering voor ontbrekende of tegenstrijdige metingen; geen verbruikscategorie.' },
+}         ;
+
+function seriesStyle(id        , consumers            ) {
+  const special = chartSeries[id                            ];
+  const consumer = consumers.find(c => c.id === id);
+  return special ?? { label: consumer?.name ?? id, color: color(consumer?.color ?? '#aebacb'), marker: 'fill', description: '' };
+}
+
+function consumerLegend(history                  , consumers            ) {
+  const bins = history.result.bins;
+  return consumers.flatMap(consumer => {
+    const allocations = bins.flatMap(b => b.result.allocations.filter(a => a.id === consumer.id));
+    if (!allocations.length) return [];
+    const unknown = allocations.some(a => a.energy.value === null);
+    const positive = allocations.some(a => a.energy.value !== null && a.energy.value > 0);
+    const drawable = bins.some(b => stackParts(b.result)?.some(p => p.id === consumer.id && p.value > 0));
+    const state = unknown ? positive ? 'deels onbekend' : 'onbekend' : positive ? drawable ? '' : 'niet tekenbaar' : '0 kWh';
+    return [{ id: consumer.id, ...seriesStyle(consumer.id, consumers), state }];
+  });
+}
+
+Object.assign(exports,{chartSeries,seriesStyle,consumerLegend});
+},
 "view.ts":(exports,load)=>{
 const {categoryEnergy,netBattery,netGrid,stackParts,visibleBalance,} = load("data/dashboard.ts");
 const {live,liveSources,} = load("data/pipeline.ts");
 const {rank,sum,} = load("data/model.ts");
                                              
 const {color,esc,energy,icon,num,pct,power,clock,date,issueText} = load("format.ts");
+const {chartSeries,consumerLegend} = load("series.ts");
 
                            
                                                                               
                                                                                                                  
  
                                                                        
-const tone = { solar:'#f5c65c',grid:'#71b7ec',battery:'#b69af7',home:'#8dd5c2',unallocated:'#7c8da4' };
+const tone = { solar:'#f5c65c',grid:'#71b7ec',battery:'#b69af7',home:'#8dd5c2',unallocated:chartSeries.__unallocated.color };
+const seriesSwatch = (id                          ) => `<i aria-hidden="true" class="swatch ${chartSeries[id].marker}" style="--tone:${chartSeries[id].color}"></i>`;
+const seriesLabel = (id                          ) => `<span class="muted" title="${esc(chartSeries[id].description)}">${seriesSwatch(id)} ${chartSeries[id].label}</span>`;
 const empty = (text       ) => `<div class="empty">${icon('mdi:chart-box-outline')}<span>${esc(text)}</span></div>`;
 const sourceRows = (flows             )        => [
   ['Netafname',flows?.gridImport,'+'],['Zonneproductie',flows?.solar,'+'],['Batterij ontladen',flows?.batteryDischarge,'+'],
@@ -998,16 +1037,18 @@ function historicalView(v         )        {
   const coverage=h.coverage<1?`Subtotaal · ${pct(h.coverage*100)} van de tijd meetbaar`:'Alle huishoudintervallen aanwezig';
   const issues=h.result.totals.issues;
   const f=h.result.totals.household.value===null?h.knownFlows:h.flows;
-  const legend=v.snapshot.consumers.filter(c=>h.result.bins.some(b=>b.result.allocations.some(a=>a.id===c.id))).map(c=>
-    `<button data-consumer="${esc(c.id)}" aria-pressed="true" title="${esc(c.name)}"><i class="swatch" style="--tone:${color(c.color)}"></i>${esc(c.name)}</button>`).join('');
+  const legend=consumerLegend(h,v.snapshot.consumers).map(c=>
+    `<button data-consumer="${esc(c.id)}" aria-pressed="true" title="${esc(c.label)}${c.state?` · ${esc(c.state)}`:''}"><i aria-hidden="true" class="swatch" style="--tone:${c.color}"></i>${esc(c.label)}${c.state?`<small>(${esc(c.state)})</small>`:''}</button>`).join('');
+  const stacks=h.result.bins.map(bin=>stackParts(bin.result));
   return `<div class="primary"><section class="panel chart-panel"><div class="panel-head"><div><h2>Verbruik door de tijd</h2><p>${h.resolution==='15minute'?'15 minuten':h.resolution==='hour'?'Uurintervallen':'Dagintervallen'} · kWh per interval</p></div>
-    <div class="controls" aria-label="Grafiekweergave"><button data-chart="bar" aria-pressed="true">Balken</button><button data-chart="area" aria-pressed="false">Vlakken</button><button data-chart="total" aria-pressed="true">Totaal</button><button data-chart="in" aria-label="Inzoomen">${icon('mdi:magnify-plus-outline')}</button><button data-chart="out" aria-label="Uitzoomen">${icon('mdi:magnify-minus-outline')}</button><button data-chart="reset" aria-label="Zoom herstellen">${icon('mdi:fit-to-screen-outline')}</button></div></div>
+    <div class="controls" aria-label="Grafiekweergave"><button data-chart="bar" aria-pressed="true">Balken</button><button data-chart="area" aria-pressed="false">Vlakken</button><button data-chart="in" aria-label="Inzoomen">${icon('mdi:magnify-plus-outline')}</button><button data-chart="out" aria-label="Uitzoomen">${icon('mdi:magnify-minus-outline')}</button><button data-chart="reset" aria-label="Zoom herstellen">${icon('mdi:fit-to-screen-outline')}</button></div></div>
     <div class="chart-wrap"><canvas tabindex="0" role="img" aria-label="Gestapeld energieverbruik. Gebruik de pijltjestoetsen voor meetintervallen en Escape om details te sluiten."></canvas><div class="tooltip" hidden></div></div>
-    <div class="legend" aria-label="Gemeten verbruikers">${legend}<span class="muted"><i class="swatch" style="--tone:${tone.unallocated}"></i> Niet toegewezen</span><span data-hidden-label hidden class="muted"><i class="swatch" style="--tone:#536b7e"></i> Verborgen gemeten</span>${h.result.bins.some(bin=>bin.result.unresolved.value!==null&&bin.result.unresolved.value>0)?'<span class="muted"><i class="swatch" style="--tone:#e8ba6a"></i> Onbekend verdeeld</span>':''}${h.result.bins.some(bin=>stackParts(bin.result)===null)?'<span class="muted"><i class="swatch" style="--tone:#e8ba6a"></i> Onvolledig interval</span>':''}</div>
+    <div class="legend" aria-label="Energiereeksen"><button data-chart="total" aria-pressed="true" title="${chartSeries.__total.description}">${seriesSwatch('__total')}${chartSeries.__total.label}</button>${legend}${stacks.some(parts=>parts?.some(p=>p.id==='__unallocated'&&p.value>0))?seriesLabel('__unallocated'):''}<span data-hidden-label hidden class="muted" title="${chartSeries.__hidden.description}">${seriesSwatch('__hidden')} ${chartSeries.__hidden.label}</span>${stacks.some(parts=>parts?.some(p=>p.id==='__unresolved'&&p.value>0))?seriesLabel('__unresolved'):''}</div>
+    ${stacks.some(parts=>parts===null)?`<div class="chart-warning" role="note" title="${chartSeries.__incomplete.description}">${seriesSwatch('__incomplete')}${chartSeries.__incomplete.label} · rode markering, geen verbruik</div>`:''}
     <div class="chart-status">${esc(coverage)} · bijgewerkt t/m ${esc(date(h.range.end,v.zone,true))}</div></section>
     <section class="panel flow-panel"><div class="panel-head"><div><h2>Energiestromen</h2><p>Live vermogen · AC-meetgrens</p></div>${icon('mdi:lightning-bolt')}</div><div id="live-flow"></div></section></div>
     <div class="analysis"><section class="panel"><div class="panel-head"><div><h2>Energiebalans</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'}</p></div></div><div class="balance-list">${sourceRows(f)}<div class="balance-line total"><span>Huishouden</span><span>${energy(b?.household)}</span></div></div>
-    <details class="quality"><summary>Meetkwaliteit${issues.length?' · beperkt':''}</summary><p>${esc(issueText(issues)||'Geen geregistreerde onderbrekingen in deze periode.')}</p><p>Alle richtingen zijn afzonderlijk gemeten. Een onderbreking wordt niet als nul verwerkt. Historie vóór plaatsing van een meter blijft niet toegewezen.</p></details></section>
+    <details class="quality"><summary>Meetkwaliteit${issues.length?' · beperkt':''}</summary><p>${esc(issueText(issues)||'Geen geregistreerde onderbrekingen in deze periode.')}</p><p>Overig verbruik is het gemeten totaal min afzonderlijk gemeten verbruikers. Ontbreken verbruikersmetingen, dan blijft de verdeling onbekend. Een onderbreking wordt niet als nul verwerkt. Verbruik vóór plaatsing van een meter blijft onderdeel van overig verbruik.</p></details></section>
     <section class="panel"><div class="panel-head"><div><h2>Verdeling verbruik</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'}</p></div></div>${b&&parts&&b.unallocated.value!==null&&b.allocations.every(a=>a.energy.value!==null)?donut(v,b)+(issues.some(i=>['negative_unallocated','negative_household','children_exceed_parent'].includes(i))?'<p class="warning">Afwijkende intervallen · zie meetkwaliteit.</p>':''):empty('Verdeling onvolledig door ontbrekende of tegenstrijdige metingen.')}</section>
     <section class="panel rank-panel"><div class="panel-head"><div><h2>Gemeten verbruikers</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'} · aflopend verbruik</p></div><span class="muted">${v.snapshot.consumers.length} geregistreerd</span></div>${b?ranking(v,b):empty('Geen volledig meetbaar huishoudinterval.')}</section></div>
     <div class="equipment" id="equipment"></div>
@@ -1015,7 +1056,7 @@ function historicalView(v         )        {
 }
 function donut(v         ,b        )        {
   const parts=stackParts(b) ;const total=b.household.value ;
-  const entries=parts.filter(p=>p.value>0).map(p=>({name:p.id==='__unallocated'?'Niet toegewezen':v.snapshot.consumers.find(c=>c.id===p.id)?.name??'Onbekend',
+  const entries=parts.filter(p=>p.value>0).map(p=>({name:p.id==='__unallocated'?chartSeries.__unallocated.label:v.snapshot.consumers.find(c=>c.id===p.id)?.name??'Onbekend',
     tone:p.id==='__unallocated'?tone.unallocated:color(v.snapshot.consumers.find(c=>c.id===p.id)?.color??'#aebacb'),value:p.value}));
   let offset=0;const circles=entries.map(p=>{const size=total>0?p.value/total*100:0;const circle=`<circle cx="100" cy="100" r="72" fill="none" stroke="${p.tone}" stroke-width="24" pathLength="100" stroke-dasharray="${size} ${100-size}" stroke-dashoffset="${-offset}" transform="rotate(-90 100 100)"><title>${esc(p.name)}: ${num(p.value)} kWh · ${pct(size)}</title></circle>`;offset+=size;return circle;}).join('');
   return `<div class="donut-area"><svg viewBox="0 0 200 200" role="img" aria-label="Verdeling totaal ${num(total)} kilowattuur"><circle cx="100" cy="100" r="72" fill="none" stroke="#303845" stroke-width="24"/>${circles}<text x="100" y="98" text-anchor="middle" fill="#edf2f7" font-size="23" font-weight="600">${num(total)}</text><text x="100" y="120" text-anchor="middle" fill="#aebacb" font-size="12">kWh totaal</text></svg><div class="distribution-list">${entries.map(p=>`<div><div class="name" title="${esc(p.name)}"><i class="swatch" style="--tone:${p.tone}"></i> ${esc(p.name)}</div><div class="amount">${num(p.value)} kWh · ${pct(total>0?p.value/total*100:null)}</div></div>`).join('')||'<p class="muted">Geen verbruik gemeten.</p>'}</div></div>`;
@@ -1026,7 +1067,7 @@ function ranking(v         ,b        )        {
     return `<div style="--tone:${color(c?.color??'#aebacb')}"><div class="rank-head">${icon(c?.icon??'mdi:power-plug')}<span class="name" title="${esc(c?.name??a.id)}">${esc(c?.name??a.id)}</span><span class="amount">${energy(a.energy)}</span></div><div class="rank-meta"><span>${a.energy.value===null?'Onvolledig':partial?'Vanaf meetstart':'Gemeten aandeel'}</span><span>${pct(a.share)}</span></div><div class="bar"><span style="width:${a.energy.value!==null&&largest>0?Math.min(100,Math.max(0,a.energy.value/largest*100)):0}%"></span></div></div>`;
   }).join('');
   const inactive=v.snapshot.consumers.filter(c=>!b.allocations.some(a=>a.id===c.id));
-  return `<div class="ranking">${items||'<p class="muted">Geen verbruikers gemeten in deze periode.</p>'}${inactive.map(c=>`<div class="muted">${esc(c.name)} · ${c.bindings.some(binding=>binding.start<v.history.range.end&&(binding.end===null||binding.end>v.history.range.start))?'geen bruikbaar interval':'buiten meetperiode'}</div>`).join('')}</div><div class="balance-line residual"><span><i class="swatch" style="--tone:${tone.unallocated}"></i> Niet toegewezen</span><span>${energy(b.unallocated)}</span></div>${b.unallocated.value!==null&&b.unallocated.value<0?'<p class="warning">Negatief restant: meetbalans controleren.</p>':''}`;
+  return `<div class="ranking">${items||'<p class="muted">Geen verbruikers gemeten in deze periode.</p>'}${inactive.map(c=>`<div class="muted">${esc(c.name)} · ${c.bindings.some(binding=>binding.start<v.history.range.end&&(binding.end===null||binding.end>v.history.range.start))?'geen bruikbaar interval':'buiten meetperiode'}</div>`).join('')}</div><div class="balance-line residual"><span><i class="swatch" style="--tone:${tone.unallocated}"></i> ${chartSeries.__unallocated.label}</span><span>${energy(b.unallocated)}</span></div>${b.unallocated.value!==null&&b.unallocated.value<0?'<p class="warning">Negatief restant: meetbalans controleren.</p>':''}`;
 }
 function liveView(v         ,states                                 ,at       )        {
   const b=live(v.snapshot,states,at),s=liveSources(v.snapshot,states,at);
@@ -1037,7 +1078,7 @@ function liveView(v         ,states                                 ,at       ) 
   return `<div class="flow-content"><div><svg viewBox="0 0 360 225" role="img" aria-label="Live energiestromen: huishouden ${esc(power(b.household))}"><defs>${markers}</defs>
     ${arrow('M180 59 V91',tone.solar,s.solar)}${arrow('M101 112 H126',tone.grid,s.gridImport)}${arrow('M126 130 H101',tone.grid,s.gridExport)}${arrow('M234 112 H259',tone.battery,s.batteryCharge)}${arrow('M259 130 H234',tone.battery,s.batteryDischarge)}
     ${node(180,32,'Zon',power(s.solar),tone.solar)}${node(52,121,'Elektriciteitsnet',power(netGrid(s)),tone.grid)}${node(180,121,'Huishouden',power(b.household),tone.home)}${node(308,121,'Batterijen',power(netBattery(s)),tone.battery)}
-    <text x="180" y="180" text-anchor="middle" fill="#aebacb" font-size="10">Net: afname ${esc(power(s.gridImport))} · terug ${esc(power(s.gridExport))}</text><text x="180" y="198" text-anchor="middle" fill="#aebacb" font-size="10">Batterij: laden ${esc(power(s.batteryCharge))} · ontladen ${esc(power(s.batteryDischarge))}</text><text x="180" y="217" text-anchor="middle" fill="#aebacb" font-size="10">${esc(clock(at,v.zone))} · actuele sensorstanden</text></svg></div><div class="flow-consumers"><p class="muted">Binnen het huishouden</p>${top.map(a=>{const c=v.snapshot.consumers.find(c=>c.id===a.id);return list(c?.name??a.id,power(a.energy),color(c?.color??'#aebacb'));}).join('')}${other.length?list(`Overige gemeten (${other.length})`,power(sum(other.map(a=>a.energy))),'#536b7e'):''}${b.allocations.filter(a=>a.energy.value===null).map(a=>list(v.snapshot.consumers.find(c=>c.id===a.id)?.name??a.id,'Onbekend','#aebacb')).join('')}${list('Niet toegewezen',power(b.unallocated),tone.unallocated)}${b.issues.some(i=>['negative_unallocated','negative_household','children_exceed_parent'].includes(i))?'<p class="warning">Meetbalans wijkt af.</p>':''}</div></div>`;
+    <text x="180" y="180" text-anchor="middle" fill="#aebacb" font-size="10">Net: afname ${esc(power(s.gridImport))} · terug ${esc(power(s.gridExport))}</text><text x="180" y="198" text-anchor="middle" fill="#aebacb" font-size="10">Batterij: laden ${esc(power(s.batteryCharge))} · ontladen ${esc(power(s.batteryDischarge))}</text><text x="180" y="217" text-anchor="middle" fill="#aebacb" font-size="10">${esc(clock(at,v.zone))} · actuele sensorstanden</text></svg></div><div class="flow-consumers"><p class="muted">Binnen het huishouden</p>${top.map(a=>{const c=v.snapshot.consumers.find(c=>c.id===a.id);return list(c?.name??a.id,power(a.energy),color(c?.color??'#aebacb'));}).join('')}${other.length?list(`Overige gemeten (${other.length})`,power(sum(other.map(a=>a.energy))),'#536b7e'):''}${b.allocations.filter(a=>a.energy.value===null).map(a=>list(v.snapshot.consumers.find(c=>c.id===a.id)?.name??a.id,'Onbekend','#aebacb')).join('')}${list(chartSeries.__unallocated.label,power(b.unallocated),tone.unallocated)}${b.issues.some(i=>['negative_unallocated','negative_household','children_exceed_parent'].includes(i))?'<p class="warning">Meetbalans wijkt af.</p>':''}</div></div>`;
 }
 function equipmentView(v         ,states                                 ,at       ,equipment          )        {
   const b=live(v.snapshot,states,at),f=liveSources(v.snapshot,states,at),d=v.day;
@@ -1063,6 +1104,8 @@ const styles = `
 @container(max-width:850px){.page{padding:12px;gap:12px}.primary{grid-template-columns:1fr}.flow-panel .flow-content{display:grid;grid-template-columns:1fr 1fr;gap:20px}.analysis{gap:12px}.equipment{gap:12px}.panel{padding:14px}.summary .value{font-size:23px}.chart-wrap{height:275px}.donut-area{grid-template-columns:1fr}.donut-area svg{max-height:160px}.distribution-list{grid-template-columns:1fr 1fr}.heading{align-items:flex-start}.periods{gap:4px}.periods button{padding:7px 9px}}
 @container(max-width:580px){.summaries{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.analysis,.equipment{grid-template-columns:1fr}.analysis .rank-panel{grid-column:auto}.ranking{grid-template-columns:1fr}.flow-panel .flow-content{grid-template-columns:1fr}.donut-area{grid-template-columns:1fr 1fr}.distribution-list{grid-template-columns:1fr}.summary{min-height:136px}.chart-wrap{height:250px}h1{font-size:22px}.panel-head{gap:10px}.tooltip{max-height:220px}.page{padding:10px}.footnote{font-size:10px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+.legend>span{display:inline-flex;align-items:center;gap:6px;min-height:32px}.legend [hidden]{display:none}.legend small{font-size:11px}.swatch.line{width:18px;height:0;border-top:2px solid var(--tone);border-radius:0;background:none}.swatch.hatch{background:repeating-linear-gradient(135deg,transparent 0 3px,#11141899 3px 4px),var(--tone)}.swatch.warning{width:14px;height:0;border-top:2px solid var(--tone);border-radius:0;background:none}.chart-warning{display:flex;align-items:center;gap:7px;color:#fca5a5;font-size:12px;margin-top:7px}
 `;
 
 Object.assign(exports,{styles});

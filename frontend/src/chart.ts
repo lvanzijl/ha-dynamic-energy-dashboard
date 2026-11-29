@@ -1,6 +1,7 @@
 import { stackParts, type DashboardHistory } from './data/dashboard.ts';
 import type { Consumer } from './data/ha.ts';
-import { esc, color, num, pct, clock, date, issueText } from './format.ts';
+import { esc, num, pct, clock, date, issueText } from './format.ts';
+import { chartSeries, seriesStyle } from './series.ts';
 
 export class HistoryChart {
   private canvas: HTMLCanvasElement; private tooltip: HTMLElement; private observer: ResizeObserver;
@@ -29,7 +30,8 @@ export class HistoryChart {
     this.selected=-1;this.pinned=false;this.tooltip.hidden=true;this.draw();
   }
   toggle(id:string){this.hidden.has(id)?this.hidden.delete(id):this.hidden.add(id);this.draw();}
-  private tone(id:string){return id==='__unallocated'?'#7c8da4':id==='__unresolved'?'#e8ba6a':id==='__hidden'?'#536b7e':color(this.consumers.find(c=>c.id===id)?.color??'#aebacb');}
+  get hasHiddenEnergy(){return this.history.result.bins.some(b=>stackParts(b.result,this.hidden)?.some(p=>p.kind==='hidden'&&p.value>0));}
+  private tone(id:string){return seriesStyle(id,this.consumers).color;}
   private point(e:PointerEvent){const box=this.canvas.getBoundingClientRect();const fraction=(e.clientX-box.left-43)/(box.width-55);
     this.selected=Math.max(this.start,Math.min(this.end-1,this.start+Math.floor(fraction*(this.end-this.start))));this.showTooltip();this.draw();}
   private showTooltip(){
@@ -38,10 +40,10 @@ export class HistoryChart {
     const row=(name:string,value:string,tone?:string)=>`<div class="row"><span>${tone?`<i class="swatch" style="--tone:${tone}"></i> `:''}${esc(name)}</span><span>${value}</span></div>`;
     this.tooltip.dataset.pinned=String(this.pinned);
     this.tooltip.innerHTML=`${this.pinned?'<button class="close-tooltip" data-close-tooltip aria-label="Sluit intervaldetails">Sluiten</button>':''}<strong>${esc(date(bin.range.start,this.zone,true))}<br>tot ${esc(date(bin.range.end,this.zone,true))}</strong>`+
-      row('Huishouden',`${num(result.household.value)} kWh`)+result.allocations.map(a=>row(this.consumers.find(c=>c.id===a.id)?.name??a.id,
+      row(chartSeries.__total.label,`${num(result.household.value)} kWh`)+result.allocations.map(a=>row(this.consumers.find(c=>c.id===a.id)?.name??a.id,
         `${num(a.energy.value)} kWh · ${pct(a.share)}`,this.tone(a.id))).join('')+
-      row('Niet toegewezen',`${num(result.unallocated.value)} kWh`,this.tone('__unallocated'))+
-      (result.unresolved.value?row('Onbekend verdeeld',`${num(result.unresolved.value)} kWh`,this.tone('__unresolved')):'')+
+      row(chartSeries.__unallocated.label,`${num(result.unallocated.value)} kWh`,this.tone('__unallocated'))+
+      (result.unresolved.value?row(chartSeries.__unresolved.label,`${num(result.unresolved.value)} kWh`,this.tone('__unresolved')):'')+
       `<hr>`+row('Zon',`${num(flows.solar.value)} kWh`)+row('Netafname / teruglevering',`${num(flows.gridImport.value)} / ${num(flows.gridExport.value)} kWh`)+
       row('Batterij laden / ontladen',`${num(flows.batteryCharge.value)} / ${num(flows.batteryDischarge.value)} kWh`)+
       (result.issues.length?`<p class="warning">${esc(issueText(result.issues))}</p>`:'');
@@ -66,9 +68,9 @@ export class HistoryChart {
         ctx.fillRect(start+gap/2,yy,Math.max(.2,w/count-gap),hh);
         if(part.kind==='unresolved'||part.kind==='hidden'){ctx.save();ctx.beginPath();ctx.rect(start+gap/2,yy,w/count-gap,hh);ctx.clip();ctx.strokeStyle='#11141899';ctx.lineWidth=1;
           for(let dx=start-h;dx<start+w/count;dx+=7){ctx.beginPath();ctx.moveTo(dx,yy+hh);ctx.lineTo(dx+hh,yy);ctx.stroke();}ctx.restore();}base+=part.value;}
-      }else{ctx.fillStyle='#e8ba6a';ctx.fillRect(start+1,top+h-4,Math.max(1,w/count-2),3);}
+      }else{ctx.strokeStyle=chartSeries.__incomplete.color;ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(start+1,top+h-7);ctx.lineTo(start+Math.max(2,w/count-1),top+h-7);ctx.stroke();}
     });
-    if(this.totalLine){ctx.strokeStyle='#e9f2fc';ctx.lineWidth=1.4;ctx.beginPath();let active=false;
+    if(this.totalLine){ctx.strokeStyle=chartSeries.__total.color;ctx.lineWidth=1.4;ctx.beginPath();let active=false;
       bins.forEach((bin,index)=>{const v=bin.result.household.value;if(v===null||v<0){active=false;return;}const xx=x(index)+w/count/2,yy=y(v);active?ctx.lineTo(xx,yy):ctx.moveTo(xx,yy);active=true;});ctx.stroke();}
     const labels=Math.max(2,Math.min(7,Math.floor(w/90)));ctx.fillStyle='#aebacb';ctx.textAlign='center';
     for(let i=0;i<labels;i++){const index=Math.round(i*(count-1)/(labels-1)),bin=bins[index];if(!bin)continue;

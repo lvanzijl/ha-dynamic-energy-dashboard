@@ -39,7 +39,7 @@ export class DynamicEnergyDashboard extends HTMLElement {
     if(target.hasAttribute('data-cancel')){this.root.querySelector('form')!.hidden=true;return;}
     if(target.hasAttribute('data-retry')){void this.refresh(true);return;}
     if(target.hasAttribute('data-close-tooltip')){this.chart?.close();return;}
-    if(target.dataset.consumer&&this.chart){this.chart.toggle(target.dataset.consumer);target.setAttribute('aria-pressed',String(!this.chart.hidden.has(target.dataset.consumer)));const label=this.root.querySelector<HTMLElement>('[data-hidden-label]');if(label)label.hidden=this.chart.hidden.size===0;return;}
+    if(target.dataset.consumer&&this.chart){this.chart.toggle(target.dataset.consumer);target.setAttribute('aria-pressed',String(!this.chart.hidden.has(target.dataset.consumer)));const label=this.root.querySelector<HTMLElement>('[data-hidden-label]');if(label)label.hidden=!this.chart.hasHiddenEnergy;return;}
     if(target.dataset.chart&&this.chart){const mode=target.dataset.chart;
       if(mode==='bar'||mode==='area'){this.chart.mode=mode;this.root.querySelectorAll('[data-chart="bar"],[data-chart="area"]').forEach(b=>b.setAttribute('aria-pressed',String((b as HTMLElement).dataset.chart===mode)));this.chart.draw();}
       else if(mode==='total'){this.chart.totalLine=!this.chart.totalLine;target.setAttribute('aria-pressed',String(this.chart.totalLine));this.chart.draw();}

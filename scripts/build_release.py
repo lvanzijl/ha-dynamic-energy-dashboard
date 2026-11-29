@@ -27,6 +27,7 @@ def publication_files(repository, root=ROOT):
         root / "hacs.json", root / "requirements-test.txt", root / "pyproject.toml", root / ".gitignore",
         root / "tests" / "model" / "energy.test.mjs", root / "tests" / "model" / "pipeline.test.mjs",
         root / "tests" / "model" / "dashboard.test.mjs", root / "tests" / "model" / "view.test.mjs",
+        root / "tests" / "model" / "series.test.mjs",
         root / "tests" / "model" / "bundle.test.mjs",
         root / "tests" / "companion" / "test_metadata.py", root / "tests" / "ha" / "test_integration.py",
         root / "tests" / "release" / "test_package.py",
