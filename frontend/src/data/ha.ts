@@ -7,7 +7,7 @@ export interface Binding {
   energyEntity: string; energyRegistryId: string;
   powerEntity?: string | null; powerRegistryId?: string | null; parentId?: string | null;
 }
-export interface Consumer { id: string; name: string; color: string; icon: string; bindings: Binding[] }
+export interface Consumer { id: string; name: string; color: string; icon: string; bindings: Binding[]; category?: string | null; area?: string | null; enabled?: boolean }
 export interface SourceConfig {
   gridImportEnergy: string; gridExportEnergy: string; solarEnergy: string;
   gridPower: string; solarPower: string;

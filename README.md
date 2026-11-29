@@ -1,6 +1,6 @@
 # Dynamisch energieoverzicht voor Home Assistant
 
-Dit pakket bevat de centrale verbruikerregistratie, kwaliteitsbewaking en de gedeelde berekeningsmodule voor een dynamisch energieoverzicht. **De visuele Lovelace-kaart is nog niet inbegrepen.** Het is een kandidaat voor de berekeningsfase, geen afgerond energiedashboard.
+Dit pakket bevat de centrale verbruikerregistratie, kwaliteitsbewaking, gedeelde berekeningsmodule en een aparte Lovelace-kaart voor het energieoverzicht. **De frontend is gecontroleerd in de ingelogde Home Assistant-interface op desktop- en gesimuleerde tabletformaten.** De eerder gepubliceerde v0.1.0 bevat alleen de companion; een bronbestand of geslaagde rekentest is geen bewijs van afgeronde visuele acceptatie.
 
 De integratie gebruikt bestaande meters en Recorder. Ze stuurt geen stekkers, batterijen of laadpaal aan en maakt geen tweede energiedatabase. Alle numerieke balansberekeningen staan eenmaal in frontend/src/data; de Python-integratie bewaart uitsluitend metadata en waargenomen kwaliteitsintervallen.
 
@@ -27,7 +27,7 @@ Alle bronnen moeten dezelfde fysieke AC-netaansluiting beschrijven. Een lege bat
 4. De integratie registreert een vaste identiteit, kleur en conservatief meetbegin.
 5. Een vermogenssensor wordt alleen automatisch gekoppeld wanneer die op hetzelfde fysieke apparaat ondubbelzinnig is. Kies bij meerdere kandidaten eenmaal de juiste sensor via de integratieopties.
 
-Het dashboard behoeft later geen afzonderlijke kaartwijzigingen. Een metergroep blijft één gemeten groep; de apparatuur daarbinnen wordt niet geschat. Lege/reservemeters hoeven niet als apparaten geregistreerd te worden.
+Het dashboard behoeft geen afzonderlijke kaartwijzigingen. Een metergroep blijft één gemeten groep; de apparatuur daarbinnen wordt niet geschat. Lege/reservemeters hoeven niet als apparaten geregistreerd te worden.
 
 Het meetbegin is standaard de eerste geaccepteerde registratiebaseline. Eerdere metingen kunnen alleen via de beheeroptie met een expliciet onderbouwde meetbegindatum worden gekoppeld. Geen terugwerkende consumptie wordt verzonnen. Kwaliteit van vóór het begin van de waarnemer wordt daardoor niet alsnog bewezen.
 
@@ -70,9 +70,34 @@ De integratie levert geauthenticeerde WebSocket-commando's:
 
 De optiesflow gebruikt dezelfde centrale mutatielogica. Er zijn geen diensten voor relais-, batterij- of laadpaalbediening. Geen authenticatietokens horen in kaartconfiguratie of dit pakket.
 
+## Frontend plaatsen en gebruiken
+
+De kaart staat in `frontend/dist/dynamic-energy-dashboard.js`. De frontend gebruikt Canvas en SVG en heeft geen runtimebibliotheek, CDN, los backend of database nodig. Node is alleen nodig voor ontwikkeling. De build ondersteunt uitsluitend de gebruikte statische, benoemde relatieve imports. Bouw met de vastgezette Node-versie; de CI controleert of het meegeleverde bestand overeenkomt.
+
+Plaats dit bestand als lokale Home Assistant-module onder `/local/` of registreer de volledige inhoud via de MCP-resourcefunctie als inline module. Die route is getest met ongeveer 95 kB; de oudere generieke guide noemt nog 24 kB, terwijl de actuele resourcetool ongeveer 128 kB ondersteunt. Een inline module vereist dat een eventuele proxy `data:` scripts toestaat. Gebruik bij een lokale bestandsresource een nieuwe versiequery na wijzigingen en herlaad de browser volledig.
+
+Maak een aparte dashboardview van type `panel` met één kaart:
+
+```yaml
+type: custom:dynamic-energy-dashboard
+entry_id: <config-entry-id-van-de-centrale-integratie>
+```
+
+Het enige verplichte kaartargument is de centrale configuratie-entry. Entiteiten of individuele verbruikers staan niet in de kaartconfiguratie. Een EV-verbruiker krijgt centraal categorie `ev`; dan verschijnt dezelfde gemeten toewijzing in de EV-samenvatting en apparatuurstatus. Laadtoestand wordt per batterij op hetzelfde HA-apparaat opgezocht. Een ondubbelzinnige laadpaalstatus wordt op hetzelfde apparaat gevonden; ontbrekende optionele gegevens blijven onbekend.
+
+Alle historische onderdelen delen één periode en dezelfde uitgelijnde dataset. Vandaag/gisteren gebruiken kwartieren uit vijfminutenstatistieken, zeven dagen uurintervallen en langere periodes dagintervallen. Recente nog niet afgesloten grove intervallen worden opgebouwd uit echte vijfminutenstatistieken. Geen uurtotaal wordt naar fictieve kwartieren verdeeld. Een datumbereik is inclusief de gekozen einddatum in de lokale HA-tijdzone; toekomstige eindpunten worden begrensd op beschikbare, afgesloten intervallen.
+
+De grafiek ondersteunt balken/vlakken, zoomen, legenda en gezamenlijke intervaldetails. Tik op een interval voor vastgezette, scrollbare details en gebruik Sluiten (of tik nogmaals op hetzelfde interval); gebruik op een toetsenbord pijltjestoetsen en Escape. Verborgen gemeten reeksen blijven als afzonderlijke gemeten groep in de stapeling aanwezig. Onbekende toewijzing wordt expliciet onderscheiden van niet toegewezen verbruik. Een onvolledige of negatieve verdeling krijgt geen misleidende donut. Een numeriek sluitende periodeverdeling kan wel worden getoond wanneer een onderliggend interval een afwijking heeft; de waarschuwing blijft zichtbaar en het ongeldige interval wordt niet als geldige stapeling getekend. Alleen de bestaande afrondingstolerantie van 1e-9 maal de schaal wordt gebruikt; er wordt geen fysieke meetfoutmarge aangenomen.
+
+Bij een ontbrekend huishoudinterval verschijnt alleen een als zodanig benoemd subtotaal van de bekende intervallen. Bron-/verbruikertotalen in die verdeling volgen dezelfde intervallen. De laatste-uurkaart, actuele stromen, huidige SoCs en apparatuurdagtotalen blijven onafhankelijk van de historische periode. Een meter die halverwege een statistiekinterval begint kan dat interval onvolledig maken; de kaart verzint geen beginstand of verdeling voor het ontbrekende deel.
+
+De minuutcontrole en statistiekcache begrenzen Recorder-verkeer; live HA-statuswijzigingen starten geen historische query. Een onzichtbare tab/view stopt de periodieke controles. Registratiewijzigingen verversen de dataset en optionele apparatuurkoppelingen. Elke meetonzekerheid blijft in de kwaliteitsdetails staan.
+
 ## Backup, rollback en upgrades
 
 Exporteer de projectmetadata vóór een upgrade of beheerwijziging. Bewaar daarnaast de bronselectie/labelkeuze en de vorige integratieversie. HA Store beheert de opslag; bewerk .storage nooit rechtstreeks.
+
+Bewaar voor een frontendwijziging ook de aparte dashboardconfiguratie, resource-ID en oude module-inhoud. Rollback verwijdert uitsluitend het nieuwe dashboard en zijn resource of zet die resource terug naar de vorige inhoud. Een backend-herinstallatie of Recorder-herstel is daarvoor niet nodig. Test het laden van de bestaande dashboards na een wijziging aan de globale resourcelijst.
 
 Herstel accepteert alleen een passend schema en dezelfde bronidentiteiten, behoudt een oplopende revisie en markeert het waarnemingsgat. Bij een andere bronconfiguratie moet die eerst bewust passend worden ingesteld. Herstel wijzigt geen Recorder-metingen. Niet-ondersteunde toekomstige opslagversies worden geweigerd, niet automatisch teruggeschreven.
 
@@ -90,9 +115,12 @@ Node 24 en pnpm 11.15.1:
 
     pnpm --dir frontend install --frozen-lockfile --ignore-scripts
     pnpm --dir frontend run typecheck
+    pnpm --dir frontend run build
     pnpm --dir frontend test
 
 Publieke tests gebruiken fictieve meters en tijdelijke configuratiemappen. Gegevens van een daadwerkelijke installatie worden niet in het publicatiepakket opgenomen. CI bevat een Linux-controle; een aangemaakt workflowbestand is nog geen uitgevoerde of geslaagde CI-run.
 
-De pakketteringscontrole en lokale API-tests vervangen geen productievalidatie van de fysieke meetgrenzen, tellerprecisie, beschikbaarheid en queryprestaties. De dashboardfase begint pas na afzonderlijke goedkeuring van de berekeningslaag.
+De pakketteringscontrole en lokale API-tests vervangen geen productievalidatie van de fysieke meetgrenzen, tellerprecisie, beschikbaarheid en queryprestaties. De dashboardfase vereist afzonderlijke goedkeuring van de berekeningslaag; visuele acceptatie blijft een aparte controle.
 
+
+Visuele controle omvat periodewissels, eigen datumbereik, legenda, balken/vlakken, zoom, toetsenborddetails, sluiten van details, standaard laden na herladen en behoud van de bestaande dashboards. Bedieningsdoelen zijn minimaal 44 px. Er is geen fysieke tablet-touchtest of onafhankelijke meterijking uitgevoerd. Volledige HTTP/WebSocket-netwerkprofilering is niet aangetoond; er waren geen waargenomen browserconsolefouten tijdens de controles.

@@ -8,4 +8,7 @@ frontend/node_modules/
 .tools/
 build/
 dist/
+!frontend/dist/
+!frontend/dist/dynamic-energy-dashboard.js
+frontend/.compiled/
 

@@ -1,4 +1,4 @@
-import { aggregate, balance, batteryDirections, combineResults, largest, missing, range, splitSigned, sum, type Balance, type Measure, type Range } from "./model.ts";
+import { aggregate, balance, batteryDirections, combineResults, largest, missing, range, splitSigned, sum, type Balance, type Measure, type Range, type Sources } from "./model.ts";
 import { counterEnergy, normalize, type CounterSample, type StatisticRow } from "./energy.ts";
 import { consumerInputs, liveReading, NativeData, reading, statisticIds, type Snapshot, type SourceConfig } from "./ha.ts";
 import { instant, local, rollingHour } from "./periods.ts";
@@ -9,7 +9,7 @@ interface Bin { range: Range; result: Balance }
 export interface HistoricalResult {
   requested: Range; bins: Bin[]; totals: Balance; knownSubtotal: Balance | null; complete: boolean; missing: Range[];
 }
-export interface HAState { state: unknown; attributes: { unit_of_measurement?: string }; last_reported?: string }
+export interface HAState { state: unknown; attributes: { unit_of_measurement?: string; device_class?: string; options?: string[] }; last_reported?: string }
 
 export function sourceParts(snapshot: Snapshot, target: Range): SourcePart[] {
   range(target);
@@ -103,10 +103,14 @@ export async function loadLatestRolling(data: NativeData, snapshot: Snapshot, at
 function positive(reading: Measure): Measure {
   return reading.value !== null && reading.value < 0 ? missing("negative_consumer_or_source") : reading;
 }
-export function live(snapshot: Snapshot, states: Record<string, HAState | undefined>, at: number): Balance {
+export function liveSources(snapshot: Snapshot, states: Record<string, HAState | undefined>, at: number): Sources {
   const source = sourceParts(snapshot, { start: at - 0.001, end: at })[0]!.sources;
   const grid = splitSigned(liveReading(states[source.gridPower]));
   const batteries = batteryDirections(source.batteries.map(b => liveReading(states[b.power])));
+  return { gridImport: grid.positive, gridExport: grid.negative, solar: positive(liveReading(states[source.solarPower])),
+    batteryCharge: batteries.charge, batteryDischarge: batteries.discharge };
+}
+export function live(snapshot: Snapshot, states: Record<string, HAState | undefined>, at: number): Balance {
   const consumers = snapshot.consumers.flatMap(c => {
     const binding = c.bindings.find(b => b.start <= at && (b.end === null || b.end > at));
     if (!binding) return [];
@@ -114,8 +118,7 @@ export function live(snapshot: Snapshot, states: Record<string, HAState | undefi
       energy: binding.powerEntity ? positive(liveReading(states[binding.powerEntity])) : missing("missing_power_sensor") }];
   });
   const resolved = consumers.map(c => ({ ...c, parentId: consumers.some(p => p.id === c.parentId) ? c.parentId : null }));
-  return balance({ gridImport: grid.positive, gridExport: grid.negative, solar: positive(liveReading(states[source.solarPower])),
-    batteryCharge: batteries.charge, batteryDischarge: batteries.discharge }, resolved);
+  return balance(liveSources(snapshot, states, at), resolved);
 }
 export async function loadRolling(data: NativeData, snapshot: Snapshot, states: Record<string, HAState | undefined>, at: number, zone: string,
   options: { endpointPolicy?: "strict" | "estimate"; maxGapMs?: number; quantum?: Record<string, number> } = {}) {

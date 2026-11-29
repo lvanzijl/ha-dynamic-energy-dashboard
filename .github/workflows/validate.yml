@@ -26,5 +26,7 @@ jobs:
           node-version: '24.22.3'
       - run: npx --yes pnpm@11.15.1 --dir frontend install --frozen-lockfile --ignore-scripts
       - run: npx --yes pnpm@11.15.1 --dir frontend run typecheck
+      - run: npx --yes pnpm@11.15.1 --dir frontend run build
+      - run: git diff --exit-code -- frontend/dist/dynamic-energy-dashboard.js
       - run: npx --yes pnpm@11.15.1 --dir frontend test
 

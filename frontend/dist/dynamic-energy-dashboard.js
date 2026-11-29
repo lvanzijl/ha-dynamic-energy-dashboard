@@ -1,0 +1,1065 @@
+/* Dynamic Energy Dashboard — MIT — frontend 0.2.0 */
+(()=>{const factories={"card.ts":(exports,load)=>{
+const {NativeData,} = load("data/ha.ts");
+const {closedRange,loadDashboardHistory,resolutionFor,} = load("data/dashboard.ts");
+const {loadLatestRolling,} = load("data/pipeline.ts");
+const {customDays,period,previous,} = load("data/periods.ts");
+                                             
+const {HistoryChart} = load("chart.ts");
+const {summaries,historicalView,liveView,equipmentView,} = load("view.ts");
+const {styles} = load("styles.ts");
+const {esc,date,icon} = load("format.ts");
+
+                                                                                                        
+                                                     
+                                                                                                                         
+const presets                          =[['today','Vandaag'],['yesterday','Gisteren'],['last7','7 dagen'],['last30','30 dagen'],['month','Deze maand'],['year','Dit jaar'],['custom','Datumbereik']];
+
+class DynamicEnergyDashboard extends HTMLElement {
+          root           ;        config            ;        currentHass      ;        native            ;
+          view          ;        chart              ;        timer                                ;        frame=0;
+          generation=0;        busy=false;        visible=true;        observer                      ;
+          selection                ='today';        custom       ;        equipment          ={soc:[],evStatus:[]};
+          auxLoaded=false;        lastLive=0;        lastKey='';        connected=false;
+  constructor(){super();this.root=this.attachShadow({mode:'open'});this.root.addEventListener('click',e=>this.handleClick(e));}
+  setConfig(config           ){if(!/^[A-Za-z0-9_-]+$/.test(config.entry_id??''))throw new Error('De centrale energie-integratie ontbreekt.');this.config=config;if(this.connected){this.lastKey='';void this.refresh(true);}}
+  set hass(value     ){const first=!this.currentHass;this.currentHass=value;if(!this.native)this.native=new NativeData(value);
+    if(this.connected&&first)void this.refresh(true);else this.queueLive();}
+  getCardSize(){return 15;}
+  connectedCallback(){this.connected=true;this.shell();this.observer=new IntersectionObserver(entries=>{const was=this.visible;this.visible=!!entries[0]?.isIntersecting;if(this.visible&&!was)void this.refresh();});this.observer.observe(this);
+    document.addEventListener('visibilitychange',this.visibility);this.timer=setInterval(()=>{if(!document.hidden&&this.visible)void this.refresh();},60_000);if(this.currentHass)void this.refresh(true);}
+  disconnectedCallback(){this.connected=false;++this.generation;clearInterval(this.timer);cancelAnimationFrame(this.frame);this.observer?.disconnect();this.chart?.destroy();document.removeEventListener('visibilitychange',this.visibility);}
+          visibility=()=>{if(!document.hidden&&this.visible)void this.refresh();};
+          shell(){this.root.innerHTML=`<style>${styles}</style><main class="page"><header><div class="heading"><div><h1>Energieoverzicht</h1><p class="muted">Huishouden, opwek en opslag</p></div><nav class="periods" aria-label="Historische periode">${presets.map(([id,label])=>`<button data-period="${id}" aria-pressed="${id===this.selection}">${label}</button>`).join('')}</nav></div><form class="dates" hidden><label>Van<input type="date" name="first" required></label><label>Tot en met<input type="date" name="last" required></label><button type="submit">Toepassen</button><button type="button" data-cancel>Annuleren</button><span class="warning" id="date-error" role="alert"></span></form><p class="period-info" id="period-label"></p></header><div id="error" role="status"></div><div class="summaries" id="summaries"></div><div id="historical" style="display:grid;gap:16px"></div><span class="sr-only" id="announcement" aria-live="polite"></span></main>`;
+    this.root.querySelector('form') .addEventListener('submit',e=>this.submit(e));this.loading();}
+          loading(){this.chart?.destroy();this.chart=undefined;this.root.querySelector('#summaries') .innerHTML=Array.from({length:6},()=>`<div class="panel summary" aria-hidden="true"><div class="skeleton"></div><div class="skeleton big"></div><div class="skeleton"></div></div>`).join('');this.root.querySelector('#historical') .innerHTML='<section class="panel"><div class="empty">Meetgegevens laden…</div></section>';this.root.querySelector('#announcement') .textContent='Meetgegevens laden';}
+          handleClick(e      ){const target=(e.target               ).closest('button');if(!target)return;
+    if(target.dataset.period){const choice=target.dataset.period                   ;const form=this.root.querySelector('form') ;
+      if(choice==='custom'){form.hidden=!form.hidden;if(!form.hidden){const inputs=form.querySelectorAll('input');const today=new Intl.DateTimeFormat('en-CA',{timeZone:this.zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(Date.now());
+        inputs.forEach(input=>{input.max=today;if(!input.value)input.value=today;});inputs[0] .focus();}return;}
+      this.selection=choice;form.hidden=true;this.selectButtons();this.view=undefined;void this.refresh(true);return;}
+    if(target.hasAttribute('data-cancel')){this.root.querySelector('form') .hidden=true;return;}
+    if(target.hasAttribute('data-retry')){void this.refresh(true);return;}
+    if(target.hasAttribute('data-close-tooltip')){this.chart?.close();return;}
+    if(target.dataset.consumer&&this.chart){this.chart.toggle(target.dataset.consumer);target.setAttribute('aria-pressed',String(!this.chart.hidden.has(target.dataset.consumer)));const label=this.root.querySelector             ('[data-hidden-label]');if(label)label.hidden=this.chart.hidden.size===0;return;}
+    if(target.dataset.chart&&this.chart){const mode=target.dataset.chart;
+      if(mode==='bar'||mode==='area'){this.chart.mode=mode;this.root.querySelectorAll('[data-chart="bar"],[data-chart="area"]').forEach(b=>b.setAttribute('aria-pressed',String((b               ).dataset.chart===mode)));this.chart.draw();}
+      else if(mode==='total'){this.chart.totalLine=!this.chart.totalLine;target.setAttribute('aria-pressed',String(this.chart.totalLine));this.chart.draw();}
+      else this.chart.zoom(mode==='in'?1:mode==='out'?-1:0);}
+  }
+          submit(e      ){e.preventDefault();const form=e.target                   ,values=new FormData(form);
+    try {const target=customDays(String(values.get('first')),String(values.get('last')),this.zone);this.custom=closedRange(target,Date.now());this.selection='custom';form.hidden=true;this.selectButtons();this.view=undefined;void this.refresh(true);}
+    catch {this.root.querySelector('#date-error') .textContent='Kies een geldige periode met beschikbare meetintervallen, einddatum niet vóór de begindatum.';}}
+          selectButtons(){this.root.querySelectorAll('[data-period]').forEach(b=>b.setAttribute('aria-pressed',String((b               ).dataset.period===this.selection)));}
+          get zone(){return this.currentHass?.config.time_zone??'Europe/Amsterdam';}
+          async refresh(force=false){
+    if(!this.connected||!this.config||!this.native||!this.currentHass)return;
+    if(this.busy&&!force)return;const generation=++this.generation;this.busy=true;
+    const now=Date.now();let selected      ;
+    try {selected=closedRange(this.selection==='custom'?this.custom :period(this.selection,now,this.zone),now);}catch(error){this.showError(error);this.busy=false;return;}
+    if(force||!this.view)this.loading();this.root.querySelector('#period-label') .textContent=`${date(selected.start,this.zone,true)} — ${date(selected.end,this.zone,true)}`;
+    const before=previous(this.selection,selected,this.zone);let today           =null;
+    try{today=closedRange(period('today',now,this.zone),now);}catch{/* The first five minutes of a day have no closed interval. */}
+    try {
+      const snapshot=await this.currentHass.callWS          ({type:'dynamic_energy_dashboard/snapshot',entry_id:this.config.entry_id,start:Math.min(selected.start,before?.start??selected.start,today?.start??now,now-4_200_000),end:now});
+      if(generation!==this.generation||!this.connected)return;
+      const changed=this.view?.snapshot.revision!==snapshot.revision;if(changed){this.native.clear();this.auxLoaded=false;}
+      const key=JSON.stringify([selected,snapshot.revision]);
+      const shouldLoad=force||key!==this.lastKey||!this.view||!!this.view.history.result.missing.length;
+      const loadDay=force||changed||!this.view?.day||this.view.day.range.end!==today?.end;
+      const res=resolutionFor(selected.end-selected.start);
+      const [history,day,rolling,prior]=await Promise.all([
+        shouldLoad?loadDashboardHistory(this.native,snapshot,selected,res,this.zone):Promise.resolve(this.view .history),
+        loadDay&&today?loadDashboardHistory(this.native,snapshot,today,'15minute',this.zone).catch(()=>null):Promise.resolve(this.view?.day??null),
+        loadLatestRolling(this.native,snapshot,now,this.zone).catch(()=>null),
+        shouldLoad&&before?loadDashboardHistory(this.native,snapshot,before,res,this.zone).catch(()=>null):Promise.resolve(this.view?.previous??null),
+      ]);
+      if(generation!==this.generation||!this.connected)return;
+      this.view={snapshot,history,day,rolling,previous:prior,zone:this.zone};this.lastKey=key;this.root.querySelector('#error') .innerHTML='';
+      if(shouldLoad){this.chart?.destroy();this.root.querySelector('#historical') .innerHTML=historicalView(this.view);
+        this.chart=new HistoryChart(this.root.querySelector('canvas') ,this.root.querySelector('.tooltip') ,history,snapshot.consumers,this.zone);}
+      this.root.querySelector('#summaries') .innerHTML=summaries(this.view);this.renderLive();this.root.querySelector('#announcement') .textContent='Meetgegevens bijgewerkt';
+      if(!this.auxLoaded){this.auxLoaded=true;void this.discoverEquipment(snapshot);}
+    }catch(error){if(generation===this.generation)this.showError(error);}finally{if(generation===this.generation)this.busy=false;}
+  }
+          showError(error        ){const message=error instanceof Error?error.message:'De energiemetingen zijn niet bereikbaar.';
+    this.root.querySelector('#error') .innerHTML=`<div class="error"><span>${esc(message)}</span><button data-retry>Opnieuw laden</button></div>`;
+    if(!this.view)this.root.querySelector('#historical') .innerHTML='<section class="panel"><div class="empty">Geen meetgegevens beschikbaar.</div></section>';
+    if(!this.view)this.root.querySelector('#summaries') .innerHTML='';}
+          queueLive(){if(!this.connected||document.hidden||!this.visible||this.frame)return;this.frame=requestAnimationFrame(()=>{this.frame=0;if(Date.now()-this.lastLive>1000)this.renderLive();});}
+          renderLive(){if(!this.view||!this.currentHass||!this.connected)return;const now=Date.now();this.lastLive=now;
+    const flow=this.root.querySelector('#live-flow'),equipment=this.root.querySelector('#equipment');
+    if(flow)flow.innerHTML=liveView(this.view,this.currentHass.states,now);if(equipment)equipment.innerHTML=equipmentView(this.view,this.currentHass.states,now,this.equipment);}
+          async discoverEquipment(snapshot         ){
+    try {const entries=await this.currentHass .callWS          ({type:'config/entity_registry/list'});if(!Array.isArray(entries)||!this.connected)return;
+      const devices=snapshot.sources.batteries.map(b=>entries.find(e=>e.entity_id===b.power)?.device_id);
+      const soc=devices.map(device=>{if(!device)return null;const matches=entries.filter(e=>e.device_id===device&&!e.disabled_by&&e.entity_id.startsWith('sensor.')&&
+        (e.original_device_class==='battery'||e.entity_id.includes('state_of_charge'))&&this.currentHass?.states[e.entity_id]?.attributes.unit_of_measurement==='%');return matches.length===1?matches[0] .entity_id:null;});
+      const evDevices=snapshot.consumers.filter(c=>c.category==='ev').flatMap(c=>c.bindings.filter(b=>b.end===null).map(b=>entries.find(e=>e.entity_id===b.energyEntity)?.device_id)).filter(Boolean);
+      const evStatus=entries.filter(e=>evDevices.includes(e.device_id)&&!e.disabled_by&&e.entity_id.startsWith('sensor.')&&this.currentHass?.states[e.entity_id]?.attributes.options?.includes('no_ev_connected')).map(e=>e.entity_id);
+      this.equipment={soc,evStatus};this.renderLive();
+    }catch{/* Optional device metadata is not required for read-only energy rendering. */}
+  }
+}
+if(!customElements.get('dynamic-energy-dashboard'))customElements.define('dynamic-energy-dashboard',DynamicEnergyDashboard);
+const catalog=window                                       ;catalog.customCards=catalog.customCards??[];
+if(!catalog.customCards.some(c=>(c                  ).type==='dynamic-energy-dashboard'))catalog.customCards.push({type:'dynamic-energy-dashboard',name:'Dynamisch energieoverzicht',description:'Dynamisch energieverbruik, historie en actuele stromen.'});
+
+Object.assign(exports,{DynamicEnergyDashboard});
+},
+"data/ha.ts":(exports,load)=>{
+const {measure,missing,range,} = load("data/model.ts");
+const {normalize,statisticsEnergy,qualityIssues,} = load("data/energy.ts");
+
+                                                                                       
+                          
+                                                        
+                                                 
+                                                                                         
+ 
+                                                                                                                                                                           
+                               
+                                                                          
+                                        
+                                                                                
+ 
+                           
+                                                                 
+                                                            
+                       
+                     
+                                             
+                                                                                                               
+ 
+                    
+                                                              
+                                         
+ 
+                                                                          
+const entity = (id         )               => typeof id === "string" && /^sensor\.[a-z0-9_]+$/.test(id);
+function statisticIds(config              , consumers            , interval       )           {
+  const ids = [config.gridImportEnergy, config.gridExportEnergy, config.solarEnergy,
+    ...config.batteries.flatMap(b => [b.chargeEnergy, b.dischargeEnergy]),
+    ...consumers.flatMap(c => c.bindings.filter(b => b.start < interval.end && (b.end === null || b.end > interval.start)).map(b => b.energyEntity))];
+  if (!ids.every(entity)) throw new Error("Invalid source entity");
+  return [...new Set(ids)].sort();
+}
+function parseRows(input         )                 {
+  if (!Array.isArray(input)) throw new Error("Invalid statistics response");
+  return input.map((row           ) => {
+    if (typeof row !== "object" || row === null || typeof row.start !== "number" || typeof row.end !== "number") throw new Error("Invalid statistics interval");
+    range(row);
+    return { start: row.start, end: row.end, change: typeof row.change === "number" && Number.isFinite(row.change) ? row.change : null };
+  });
+}
+
+class NativeData {
+          cache = new Map                                                                           ();
+          connection            ;
+          now              ;
+  constructor(connection            , now               = Date.now) { this.connection = connection; this.now = now; }
+  clear()       { this.cache.clear(); }
+  statistics(ids          , interval       , period                                      , zone        )                                          {
+    range(interval);
+    ids = [...new Set(ids)].sort();
+    if (!ids.length || !ids.every(entity)) throw new Error("Invalid statistic selection");
+    const minimumDuration = { "5minute": 300_000, hour: 3_600_000, day: 82_800_000, month: 2_419_200_000 }[period];
+    if (ids.length > 250 || Math.ceil((interval.end - interval.start) / minimumDuration) * ids.length > 50_000) {
+      throw new Error("Statistics request too large; select coarser aggregation");
+    }
+    const key = JSON.stringify([ids, interval, period, zone]);
+    const cached = this.cache.get(key);
+    if (cached && cached.until > this.now()) return cached.value;
+    if (cached) this.cache.delete(key);
+    const value = this.fetch(ids, interval, period);
+    const entry = { until: this.now() + (interval.end > this.now() - 3_600_000 ? 60_000 : 900_000), value };
+    this.cache.set(key, entry);
+    while (this.cache.size > 24) this.cache.delete(this.cache.keys().next().value );
+    value.catch(() => { if (this.cache.get(key) === entry) this.cache.delete(key); });
+    return value;
+  }
+          async fetch(ids          , interval       , period        )                                          {
+    const [metadata, rows] = await Promise.all([
+      this.connection.callWS            ({ type: "recorder/get_statistics_metadata", statistic_ids: ids }),
+      this.connection.callWS                             ({ type: "recorder/statistics_during_period",
+        statistic_ids: ids, start_time: new Date(interval.start).toISOString(), end_time: new Date(interval.end).toISOString(),
+        period, units: { energy: "kWh" }, types: ["change"] }),
+    ]);
+    if (!Array.isArray(metadata) || typeof rows !== "object" || rows === null) throw new Error("Invalid Recorder response");
+    return Object.fromEntries(ids.map(id => {
+      const meta = metadata.find(m => m.statistic_id === id);
+      if (!meta?.has_sum || !["Wh", "kWh", "MWh"].includes(meta.statistics_unit_of_measurement) ||
+        (meta.unit_class !== undefined && meta.unit_class !== "energy")) return [id, []];
+      // The explicit native units request makes these interval changes kWh.
+      return [id, parseRows(rows[id] ?? [])];
+    }));
+  }
+  async counters(ids          , interval       )                                           {
+    range(interval);
+    if (interval.end - interval.start > 7_200_000 || !ids.length || !ids.every(entity)) throw new Error("Counter history must be narrowly bounded");
+    const history = await this.connection.callWS                           ({ type: "history/history_during_period",
+      entity_ids: [...new Set(ids)], start_time: new Date(interval.start).toISOString(), end_time: new Date(interval.end).toISOString(),
+      include_start_time_state: true, significant_changes_only: false, minimal_response: false, no_attributes: false });
+    return Object.fromEntries(ids.map(id => [id, parseHistory(history[id] ?? [], interval.start)]));
+  }
+}
+function parseHistory(rows           , queryStart        )                  {
+  return rows.map(raw => {
+    if (typeof raw !== "object" || raw === null) throw new Error("Invalid history row");
+    const row = raw                           ;
+    const compressed = "s" in row;
+    const stamp = compressed ? row.lu ?? row.lc : row.last_updated ?? row.last_changed;
+    const at = compressed && typeof stamp === "number" ? stamp * 1000 : typeof stamp === "string" ? Date.parse(stamp) : NaN;
+    const attributes = (compressed ? row.a : row.attributes)                                       ;
+    const unit = attributes?.unit_of_measurement;
+    if (!Number.isFinite(at) || typeof unit !== "string") throw new Error("Incomplete history metadata");
+    return { at, value: compressed ? row.s : row.state, unit,
+      issues: at === queryStart ? ["synthetic_start_snapshot"] : [] };
+  }).sort((a, b) => a.at - b.at);
+}
+function reading(id        , interval       , rows                                , snapshot          , registryId         )          {
+  const quality = qualityIssues(interval, snapshot.quality[registryId ?? snapshot.sourceRegistryIds?.[id] ?? id]?.intervals ?? [], snapshot.observedFrom);
+  if (snapshot.freshness === "not_independently_verified") quality.push("freshness_unverified");
+  if (quality.some(q => ["unknown", "unavailable", "invalid", "observer_gap"].includes(q))) return measure(null, quality);
+  return statisticsEnergy(rows[id] ?? [], interval, quality);
+}
+function consumerInputs(snapshot          , interval       , rows                                , read = (id        , target       , registryId         ) => reading(id, target, rows, snapshot, registryId))                                                             {
+  const active = snapshot.consumers.flatMap(c => {
+    const bindings = c.bindings.filter(b => b.start < interval.end && (b.end === null || b.end > interval.start));
+    if (!bindings.length) return [];
+    const b = bindings[0] ;
+    const whole = bindings.length === 1 && b.start <= interval.start && (b.end === null || b.end >= interval.end) && b.baselineAt <= interval.start;
+    return [{ id: c.id, parentId: b.parentId ?? null, energy: whole
+      ? read(b.energyEntity, interval, b.energyRegistryId) : missing("partial_measurement_binding") }];
+  });
+  // A still-measured child becomes a root while its inclusive parent is not measured.
+  return active.map(c => ({ ...c, parentId: active.some(parent => parent.id === c.parentId) ? c.parentId : null }));
+}
+function liveReading(state                                                                                                      )          {
+  if (!state) return missing("missing_state");
+  const result = normalize(state.state, state.attributes.unit_of_measurement ?? "", "power");
+  result.issues.push("freshness_unverified");
+  return result;
+}
+
+
+Object.assign(exports,{statisticIds,parseRows,NativeData,parseHistory,reading,consumerInputs,liveReading});
+},
+"data/model.ts":(exports,load)=>{
+                                                     
+                          
+                       
+                   
+                             
+ 
+                                
+             
+                           
+                  
+ 
+                          
+                      
+                 
+                            
+                      
+                         
+ 
+                             
+             
+                  
+                       
+ 
+                          
+                     
+                       
+                            
+                      
+                   
+ 
+const unique = (values          )           => [...new Set(values)];
+function measure(value               , issues           = [], uncertainty                = null)          {
+  if (value !== null && !Number.isFinite(value)) throw new Error("Non-finite measurement");
+  if (uncertainty !== null && (!Number.isFinite(uncertainty) || uncertainty < 0)) throw new Error("Invalid uncertainty");
+  return { value, issues: unique(issues), uncertainty };
+}
+const missing = (issue        )          => measure(null, [issue]);
+function range(value       )        {
+  if (!Number.isFinite(value.start) || !Number.isFinite(value.end) || value.end <= value.start) throw new Error("Invalid interval");
+  return value;
+}
+function combine(parts                                      )          {
+  if (parts.length === 0) return measure(0, [], 0);
+  const issues = parts.flatMap(p => p.reading.issues);
+  if (parts.some(p => p.reading.value === null)) return measure(null, [...issues, "incomplete"]);
+  return measure(
+    parts.reduce((sum, p) => sum + p.sign * p.reading.value , 0),
+    issues,
+    parts.some(p => p.reading.uncertainty === null) ? null : parts.reduce((sum, p) => sum + Math.abs(p.sign) * p.reading.uncertainty , 0),
+  );
+}
+const sum = (readings           )          => combine(readings.map(reading => ({ reading, sign: 1 })));
+const share = (reading         , total         )                =>
+  reading.value !== null && total.value !== null && total.value > 0 ? reading.value / total.value * 100 : null;
+const roundoff = (scale        )         => 1e-9 * Math.max(1, Math.abs(scale));
+
+function validateConsumers(consumers                 )       {
+  const byId = new Map(consumers.map(c => [c.id, c]));
+  if (byId.size !== consumers.length) throw new Error("Duplicate consumer");
+  for (const consumer of consumers) {
+    const seen = new Set([consumer.id]);
+    let parent = consumer.parentId;
+    while (parent) {
+      if (seen.has(parent)) throw new Error("Consumer parent cycle");
+      seen.add(parent);
+      const found = byId.get(parent);
+      if (!found) throw new Error("Missing active parent");
+      parent = found.parentId;
+    }
+    if (consumer.energy.value !== null && consumer.energy.value < -roundoff(consumer.energy.value)) throw new Error("Negative consumer input");
+  }
+}
+
+function balance(sources         , consumers                 , physicalTolerance = 0)          {
+  validateConsumers(consumers);
+  if (!Number.isFinite(physicalTolerance) || physicalTolerance < 0) throw new Error("Invalid tolerance");
+  for (const reading of Object.values(sources)) {
+    if (reading.value !== null && reading.value < 0) throw new Error("Directional sources must be positive");
+  }
+  const household = combine([
+    { reading: sources.gridImport, sign: 1 }, { reading: sources.solar, sign: 1 },
+    { reading: sources.batteryDischarge, sign: 1 }, { reading: sources.gridExport, sign: -1 },
+    { reading: sources.batteryCharge, sign: -1 },
+  ]);
+  if (household.value !== null && household.value < -roundoff(household.value)) household.issues.push("negative_household");
+  const allocations = consumers.map(c => {
+    const children = consumers.filter(child => child.parentId === c.id);
+    const energy = combine([{ reading: c.energy, sign: 1 }, ...children.map(child => ({ reading: child.energy, sign: -1 }))]);
+    if (energy.value !== null && energy.value < -roundoff(energy.value)) energy.issues.push("children_exceed_parent");
+    return { id: c.id, energy, share: share(energy, household) };
+  });
+  const roots = consumers.filter(c => !c.parentId);
+  const unallocated = combine([{ reading: household, sign: 1 }, { reading: sum(roots.map(c => c.energy)), sign: -1 }]);
+  if (unallocated.value !== null && unallocated.value < 0) {
+    const limit = Math.max(physicalTolerance, roundoff(household.value ?? 0));
+    unallocated.issues.push(Math.abs(unallocated.value) <= limit ? "within_tolerance" : "negative_unallocated");
+  }
+  const unknownAllocations = allocations.some(c => c.energy.value === null);
+  const unresolved = unknownAllocations
+    ? combine([{ reading: household, sign: 1 }, { reading: sum(allocations.filter(c => c.energy.value !== null).map(c => c.energy)), sign: -1 },
+      ...(unallocated.value === null ? [] : [{ reading: unallocated, sign: -1 }])])
+    : measure(0, [], 0);
+  if (unknownAllocations) unresolved.issues.push("unresolved_attribution");
+  return { household, unallocated, allocations, unresolved,
+    issues: unique([...household.issues, ...unallocated.issues, ...unresolved.issues, ...allocations.flatMap(c => c.energy.issues)]) };
+}
+
+function splitSigned(reading         )                                           {
+  if (reading.value === null) return { positive: measure(null, reading.issues), negative: measure(null, reading.issues) };
+  return {
+    positive: measure(Math.max(reading.value, 0), reading.issues, reading.uncertainty),
+    negative: measure(Math.max(-reading.value, 0), reading.issues, reading.uncertainty),
+  };
+}
+function batteryDirections(readings           )                                          {
+  const split = readings.map(splitSigned);
+  return { charge: sum(split.map(s => s.positive)), discharge: sum(split.map(s => s.negative)) };
+}
+function rank(result         )               {
+  return result.allocations.filter(a => a.energy.value !== null).sort((a, b) =>
+    b.energy.value  - a.energy.value  || a.id.localeCompare(b.id));
+}
+function largest(result         )                                                                                     {
+  const complete = result.household.value !== null && result.unallocated.value !== null &&
+    result.allocations.every(c => c.energy.value !== null) && !result.issues.some(i =>
+      ["children_exceed_parent", "negative_household", "negative_unallocated", "unknown", "unavailable", "invalid", "observer_gap"].includes(i));
+  if (!complete) return { winner: null, certain: false, ties: [], complete: false };
+  const ranked = rank(result);
+  const first = ranked[0];
+  const trustworthy = result.household.value !== null && result.allocations.every(c => c.energy.value !== null) &&
+    result.issues.every(i => !["children_exceed_parent", "negative_household", "negative_unallocated", "estimated_boundary",
+      "sampling_gap", "synthetic_start_snapshot", "freshness_unverified", "historically_unobserved", "partial_measurement_period"].includes(i));
+  if (!first || first.energy.value  <= 0) return { winner: null, certain: trustworthy && result.allocations.every(c => c.energy.uncertainty !== null), ties: [], complete };
+  const firstUncertainty = first.energy.uncertainty;
+  // Unknown physical precision is not proof that different recorded values are tied.
+  const ties = ranked.filter(c => c !== first && (Math.abs(c.energy.value  - first.energy.value ) <= roundoff(first.energy.value ) ||
+    (firstUncertainty !== null && c.energy.uncertainty !== null &&
+      c.energy.value  + c.energy.uncertainty  >= first.energy.value  - firstUncertainty))).map(c => c.id);
+  return { winner: first, certain: trustworthy && ranked.every(c => c.energy.uncertainty !== null) && ties.length === 0, ties, complete };
+}
+function aggregate(bins                                     , target       )          {
+  range(target);
+  if (!bins.length) throw new Error("No intervals");
+  let at = target.start;
+  for (const bin of bins) {
+    if (bin.range.start !== at || bin.range.end > target.end) throw new Error("Unaligned or incomplete intervals");
+    at = bin.range.end;
+  }
+  if (at !== target.end) throw new Error("Incomplete intervals");
+  return combineResults(bins.map(b => b.result));
+}
+function combineResults(results           )          {
+  if (!results.length) throw new Error("No results");
+  const ids = [...new Set(results.flatMap(b => b.allocations.map(c => c.id)))].sort();
+  const household = sum(results.map(b => b.household));
+  const allocations = ids.map(id => {
+    const present = results.flatMap(b => b.allocations.filter(c => c.id === id).map(c => c.energy));
+    const energy = sum(present);
+    if (present.length !== results.length) energy.issues.push("partial_measurement_period");
+    return { id, energy, share: share(energy, household) };
+  });
+  return { household, allocations, unallocated: sum(results.map(b => b.unallocated)),
+    unresolved: sum(results.map(b => b.unresolved)), issues: unique([...results.flatMap(b => b.issues), ...allocations.flatMap(a => a.energy.issues)]) };
+}
+
+
+Object.assign(exports,{unique,measure,missing,range,combine,sum,share,roundoff,validateConsumers,balance,splitSigned,batteryDirections,rank,largest,aggregate,combineResults});
+},
+"data/energy.ts":(exports,load)=>{
+const {measure,missing,range,sum,} = load("data/model.ts");
+
+const ENERGY                         = { Wh: 0.001, kWh: 1, MWh: 1000 };
+const POWER                         = { W: 1, kW: 1000 };
+function normalize(value         , unit        , kind                    )          {
+  const factor = (kind === "energy" ? ENERGY : POWER)[unit];
+  if (factor === undefined) return missing("unsupported_unit");
+  if (value === null || value === undefined || typeof value === "boolean" || (typeof value !== "number" && typeof value !== "string") ||
+    (typeof value === "string" && !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim()))) return missing("invalid_state");
+  const number = Number(value);
+  return Number.isFinite(number) ? measure(number * factor) : missing("invalid_state");
+}
+                                                                                              
+                                                                 
+                                                                     
+function qualityIssues(interval       , quality                   , observedFrom         )           {
+  range(interval);
+  const relevant = quality.filter(q => q.start < interval.end && q.end > interval.start).sort((a, b) => a.start - b.start);
+  const issues           = [];
+  let cursor = interval.start;
+  for (const q of relevant) {
+    if (q.start > cursor) issues.push("historically_unobserved");
+    if (q.status !== "available") issues.push(q.status);
+    cursor = Math.max(cursor, q.end);
+  }
+  if (cursor < interval.end || observedFrom === undefined || observedFrom > interval.start) issues.push("historically_unobserved");
+  return [...new Set(issues)];
+}
+function counterEnergy(samples                 , interval       , maxGapMs        , quality                    = [], quantum                = null, observedFrom         )          {
+  range(interval);
+  if (!Number.isFinite(maxGapMs) || maxGapMs <= 0) throw new Error("Invalid maximum sampling gap");
+  if (quantum !== null && (!Number.isFinite(quantum) || quantum < 0)) throw new Error("Invalid counter quantum");
+  const parts            = [];
+  let cursor = interval.start;
+  for (let i = 1; i < samples.length; i++) {
+    const a = samples[i - 1] , b = samples[i] ;
+    if (!Number.isFinite(a.at) || !Number.isFinite(b.at) || b.at <= a.at) throw new Error("Unordered counter samples");
+    const start = Math.max(a.at, interval.start), end = Math.min(b.at, interval.end);
+    if (end <= start) continue;
+    if (start !== cursor) return missing("missing_counter_boundary");
+    if (a.unit !== b.unit) return missing("unit_change");
+    const left = normalize(a.value, a.unit, "energy"), right = normalize(b.value, b.unit, "energy");
+    if (left.value === null || right.value === null) return missing("unavailable_counter");
+    const delta = right.value - left.value;
+    if (delta < 0) return missing("counter_reset_or_decrease");
+    const issues           = [...(a.issues ?? []), ...(b.issues ?? [])];
+    if (b.at - a.at > maxGapMs) issues.push("sampling_gap");
+    const fraction = (end - start) / (b.at - a.at);
+    if (fraction < 1) issues.push("estimated_boundary");
+    // Interpolation is explicitly estimated; the full bracketing growth bounds its error.
+    parts.push(measure(delta * fraction, issues, quantum === null ? null : quantum + (fraction < 1 ? delta : 0)));
+    cursor = end;
+  }
+  if (cursor !== interval.end) return missing("missing_counter_boundary");
+  const result = sum(parts);
+  result.issues.push(...qualityIssues(interval, quality, observedFrom));
+  if (result.issues.some(i => ["unknown", "unavailable", "invalid", "observer_gap"].includes(i))) result.value = null;
+  return result;
+}
+function statisticsEnergy(rows                , interval       , quality           = ["historically_unobserved"])          {
+  range(interval);
+  const relevant = rows.filter(r => r.end > interval.start && r.start < interval.end).sort((a, b) => a.start - b.start);
+  let cursor = interval.start;
+  const parts            = [];
+  for (const row of relevant) {
+    range(row);
+    if (row.start !== cursor || row.end > interval.end) return missing("partial_or_missing_statistics");
+    if (row.change === null || !Number.isFinite(row.change)) return missing("invalid_statistics");
+    if (row.change < 0) return missing("negative_statistics_change");
+    parts.push(measure(row.change, quality));
+    cursor = row.end;
+  }
+  if (cursor !== interval.end) return missing("partial_or_missing_statistics");
+  return sum(parts);
+}
+
+
+Object.assign(exports,{normalize,qualityIssues,counterEnergy,statisticsEnergy});
+},
+"data/dashboard.ts":(exports,load)=>{
+const {combine,missing,roundoff,sum,} = load("data/model.ts");
+const {NativeData,reading,} = load("data/ha.ts");
+const {historical,intervals,snapshotIds,sourceParts,} = load("data/pipeline.ts");
+const {} = load("data/energy.ts");
+const {local,instant} = load("data/periods.ts");
+
+                                                               
+                                   
+                                                                 
+                                                                  
+                                               
+ 
+const keys = ['gridImport', 'gridExport', 'solar', 'batteryCharge', 'batteryDischarge']         ;
+const sourceSum = (parts           )          => Object.fromEntries(keys.map(k => [k, sum(parts.map(p => p[k]))]))                      ;
+function historicalSources(snapshot          , target       , rows                                )          {
+  return sourceSum(sourceParts(snapshot, target).map(p => {
+    const read = (id        ) => reading(id, p, rows, snapshot, p.refs[id]);
+    return { gridImport: read(p.sources.gridImportEnergy), gridExport: read(p.sources.gridExportEnergy),
+      solar: read(p.sources.solarEnergy), batteryCharge: sum(p.sources.batteries.map(b => read(b.chargeEnergy))),
+      batteryDischarge: sum(p.sources.batteries.map(b => read(b.dischargeEnergy))) };
+  }));
+}
+function closedRange(target       , now        )        {
+  const end = Math.floor(Math.min(target.end, now) / 300_000) * 300_000;
+  if (end <= target.start) throw new Error('Nog geen afgerond meetinterval in deze periode.');
+  return { start: target.start, end };
+}
+function resolutionFor(duration        )             {
+  return duration <= 90_000_000 ? '15minute' : duration <= 7 * 86_400_000 ? 'hour' : 'day';
+}
+function queryPlan(target       , resolution            , zone        )                                                                   {
+  if (resolution === '15minute') return [{ range: target, period: '5minute' }];
+  const p = local(target.end, zone);
+  const boundary = resolution === 'hour' ? Math.floor(target.end / 3_600_000) * 3_600_000 :
+    instant({ ...p, day: resolution === 'month' ? 1 : p.day, hour: 0, minute: 0, second: 0 }, zone);
+  const cut = Math.max(target.start, boundary);
+  return [ ...(cut > target.start ? [{ range: { start: target.start, end: cut }, period: resolution }] : []),
+    ...(cut < target.end ? [{ range: { start: cut, end: target.end }, period: '5minute'          }] : []) ];
+}
+async function loadDashboardHistory(data            , snapshot          , target       , resolution            , zone        )                            {
+  const ids = snapshotIds(snapshot, target);
+  const plan = queryPlan(target, resolution, zone);
+  const groups = await Promise.all(plan.map(p => data.statistics(ids, p.range, p.period, zone)));
+  // Discard API boundary rows that straddle requests; never prorate a cumulative interval.
+  const rows = Object.fromEntries(ids.map(id => [id, groups.flatMap((g, index) => (g[id] ?? []).filter(r =>
+    r.start >= plan[index] .range.start && r.end <= plan[index] .range.end)).sort((a,b) => a.start-b.start)]));
+  const bins = intervals(target, resolution, zone), result = historical(snapshot, target, bins, rows);
+  const binFlows = bins.map(bin => historicalSources(snapshot, bin, rows));
+  const good = result.bins.flatMap((b, i) => b.result.household.value !== null ? [binFlows[i] ] : []);
+  const duration = result.bins.reduce((n,b) => n + (b.result.household.value !== null ? b.range.end-b.range.start : 0), 0);
+  return { range: target, resolution, result, binFlows, flows: sourceSum(binFlows), knownFlows: good.length ? sourceSum(good) : null,
+    numericalComplete: result.totals.household.value !== null && result.totals.unallocated.value !== null &&
+      result.totals.allocations.every(a => a.energy.value !== null), coverage: duration/(target.end-target.start) };
+}
+function visibleBalance(history                  )                 {
+  return history.result.totals.household.value === null ? history.result.knownSubtotal : history.result.totals;
+}
+function categoryEnergy(snapshot          , result                , category        )          {
+  const ids = snapshot.consumers.filter(c => c.category === category).map(c => c.id);
+  if (!ids.length || !result) return missing('missing_category');
+  const values = ids.map(id => result.allocations.find(a => a.id === id)?.energy ?? missing('outside_measurement_period'));
+  return sum(values);
+}
+const netGrid = (flows         )          => combine([{ reading: flows.gridImport, sign: 1 },{ reading: flows.gridExport, sign: -1 }]);
+const netBattery = (flows         )          => combine([{ reading: flows.batteryCharge, sign: 1 },{ reading: flows.batteryDischarge, sign: -1 }]);
+
+                                                                                                                    
+function stackParts(result         , hidden              = new Set())                     {
+  if (result.household.value === null || result.household.value < 0) return null;
+  // Aggregates retain interval warnings; validate the selected partition itself.
+  const tolerance=roundoff(result.household.value);
+  if ((result.unallocated.value!==null&&result.unallocated.value < -tolerance) ||
+    result.allocations.some(a=>a.energy.value!==null&&a.energy.value < -tolerance)) return null;
+  const parts              = []; let hiddenValue = 0;
+  for (const a of result.allocations) if (a.energy.value !== null) {
+    if (hidden.has(a.id)) hiddenValue += Math.max(0,a.energy.value);
+    else parts.push({ id: a.id, value: Math.max(0,a.energy.value), kind: 'consumer' });
+  }
+  if (hiddenValue) parts.push({ id: '__hidden', value: hiddenValue, kind: 'hidden' });
+  if (result.unallocated.value !== null) parts.push({ id: '__unallocated', value: Math.max(0,result.unallocated.value), kind: 'unallocated' });
+  if (result.unresolved.value !== null && result.unresolved.value > 0) parts.push({ id: '__unresolved', value: result.unresolved.value, kind: 'unresolved' });
+  return Math.abs(parts.reduce((n,p) => n+p.value,0)-result.household.value) <= 1e-8*Math.max(1,result.household.value) ? parts : null;
+}
+
+Object.assign(exports,{historicalSources,closedRange,resolutionFor,queryPlan,loadDashboardHistory,visibleBalance,categoryEnergy,netGrid,netBattery,stackParts});
+},
+"data/pipeline.ts":(exports,load)=>{
+const {aggregate,balance,batteryDirections,combineResults,largest,missing,range,splitSigned,sum,} = load("data/model.ts");
+const {counterEnergy,normalize,} = load("data/energy.ts");
+const {consumerInputs,liveReading,NativeData,reading,statisticIds,} = load("data/ha.ts");
+const {instant,local,rollingHour} = load("data/periods.ts");
+
+                                                                          
+                                                                                          
+                                               
+                                   
+                                                                                                                     
+ 
+                                                                                                                                                            
+
+function sourceParts(snapshot          , target       )               {
+  range(target);
+  const history = snapshot.sourceHistory ?? [{ start: target.start, end: target.end, sources: snapshot.sources, refs: snapshot.sourceRegistryIds ?? {} }];
+  const parts = history.filter(v => v.start < target.end && (v.end === null || v.end > target.start)).map(v => ({
+    start: Math.max(v.start, target.start), end: Math.min(v.end ?? target.end, target.end), sources: v.sources, refs: v.refs,
+  })).sort((a, b) => a.start - b.start);
+  let cursor = target.start;
+  for (const part of parts) { if (part.start !== cursor) throw new Error("Source binding overlap or gap"); cursor = part.end; }
+  if (cursor !== target.end) throw new Error("Source binding coverage missing");
+  return parts;
+}
+function snapshotIds(snapshot          , target       )           {
+  return [...new Set(sourceParts(snapshot, target).flatMap(p => statisticIds(p.sources, snapshot.consumers, target)))].sort();
+}
+function evaluate(snapshot          , target       , read        )          {
+  const parts = sourceParts(snapshot, target);
+  const bins = parts.map(part => {
+    const s = part.sources;
+    const source = (id        ) => read(id, part, part.refs[id] ?? snapshot.sourceRegistryIds?.[id]);
+    return { range: { start: part.start, end: part.end }, result: balance({
+      gridImport: source(s.gridImportEnergy), gridExport: source(s.gridExportEnergy), solar: source(s.solarEnergy),
+      batteryCharge: sum(s.batteries.map(b => source(b.chargeEnergy))),
+      batteryDischarge: sum(s.batteries.map(b => source(b.dischargeEnergy))),
+    }, consumerInputs(snapshot, part, {}, read)) };
+  });
+  return bins.length === 1 ? bins[0] .result : aggregate(bins, target);
+}
+function historical(snapshot          , target       , bins         , rows                                )                   {
+  range(target);
+  const read         = (id, interval, registryId) => reading(id, interval, rows, snapshot, registryId);
+  const evaluated = bins.map(interval => ({ range: interval, result: evaluate(snapshot, interval, read) }));
+  const totals = aggregate(evaluated, target);
+  const known = evaluated.filter(b => b.result.household.value !== null);
+  // Disconnected valid buckets form a subtotal, never an unqualified period total.
+  const knownSubtotal = known.length ? combineResults(known.map(b => b.result)) : null;
+  if (knownSubtotal && known.length !== evaluated.length) knownSubtotal.issues.push("partial_coverage");
+  return { requested: target, bins: evaluated, totals, knownSubtotal,
+    complete: evaluated.every(b => b.result.household.value !== null && b.result.unallocated.value !== null &&
+      b.result.allocations.every(a => a.energy.value !== null) && b.result.issues.length === 0),
+    missing: evaluated.filter(b => b.result.household.value === null).map(b => b.range) };
+}
+function intervals(target       , resolution                                                   , zone        )          {
+  range(target);
+  const result          = [];
+  let cursor = target.start;
+  while (cursor < target.end) {
+    let end        ;
+    if (resolution === "day" || resolution === "month") {
+      const p = local(cursor, zone);
+      const d = resolution === "day" ? new Date(Date.UTC(p.year, p.month - 1, p.day + 1)) : new Date(Date.UTC(p.year, p.month, 1));
+      end = instant({ year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate(), hour: 0, minute: 0, second: 0 }, zone);
+    } else {
+      const size = resolution === "5minute" ? 300_000 : resolution === "15minute" ? 900_000 : 3_600_000;
+      end = (Math.floor(cursor / size) + 1) * size;
+    }
+    if (end <= cursor || result.length >= 100_000) throw new Error("Invalid or excessive interval grid");
+    result.push({ start: cursor, end: Math.min(end, target.end) });
+    cursor = end;
+  }
+  return result;
+}
+async function loadHistorical(data            , snapshot          , target       , resolution                                                   , zone        )                            {
+  const rows = await data.statistics(snapshotIds(snapshot, target), target, resolution === "15minute" ? "5minute" : resolution, zone);
+  return historical(snapshot, target, intervals(target, resolution, zone), rows);
+}
+async function loadLatestRolling(data            , snapshot          , at        , zone        , maxLagMs = 600_000) {
+  if (!Number.isFinite(at) || !Number.isFinite(maxLagMs) || maxLagMs < 0 || maxLagMs > 3_600_000) throw new Error("Invalid rolling freshness limit");
+  const step = 300_000, closedEnd = Math.floor(at / step) * step;
+  const search = { start: Math.floor((closedEnd - 3_600_000 - maxLagMs) / step) * step, end: closedEnd };
+  const rows = await data.statistics(snapshotIds(snapshot, search), search, "5minute", zone);
+  let end = closedEnd, reason                = null;
+  // Only meters active at the endpoint determine its age. Retired sources remain in the interval balance.
+  while (true) {
+    const ids = snapshotIds(snapshot, { start: end - 0.001, end });
+    const ends = ids.map(id => Math.max(-Infinity, ...(rows[id] ?? []).filter(r => r.end <= end && r.end % step === 0).map(r => r.end)));
+    const common = Math.min(...ends);
+    if (!Number.isFinite(common)) { reason = "missing_rolling_statistics"; break; }
+    if (at - common > maxLagMs) { reason = "stale_rolling_statistics"; break; }
+    if (common === end) break;
+    end = common;
+  }
+  const target = rollingHour(end);
+  // Never search backwards past a hole or unavailable interval to manufacture a winner.
+  const result = reason ? evaluate(snapshot, target, () => missing(reason )) :
+    historical(snapshot, target, intervals(target, "5minute", zone), rows).totals;
+  return { requestedAt: at, range: target, dataThrough: reason ? null : end,
+    lagMs: reason ? null : at - end, resolution: "5minute"         , result,
+    largest: largest(result), reason, endpointPolicy: "completed_statistics"          };
+}
+function positive(reading         )          {
+  return reading.value !== null && reading.value < 0 ? missing("negative_consumer_or_source") : reading;
+}
+function liveSources(snapshot          , states                                     , at        )          {
+  const source = sourceParts(snapshot, { start: at - 0.001, end: at })[0] .sources;
+  const grid = splitSigned(liveReading(states[source.gridPower]));
+  const batteries = batteryDirections(source.batteries.map(b => liveReading(states[b.power])));
+  return { gridImport: grid.positive, gridExport: grid.negative, solar: positive(liveReading(states[source.solarPower])),
+    batteryCharge: batteries.charge, batteryDischarge: batteries.discharge };
+}
+function live(snapshot          , states                                     , at        )          {
+  const consumers = snapshot.consumers.flatMap(c => {
+    const binding = c.bindings.find(b => b.start <= at && (b.end === null || b.end > at));
+    if (!binding) return [];
+    return [{ id: c.id, parentId: binding.parentId ?? null,
+      energy: binding.powerEntity ? positive(liveReading(states[binding.powerEntity])) : missing("missing_power_sensor") }];
+  });
+  const resolved = consumers.map(c => ({ ...c, parentId: consumers.some(p => p.id === c.parentId) ? c.parentId : null }));
+  return balance(liveSources(snapshot, states, at), resolved);
+}
+async function loadRolling(data            , snapshot          , states                                     , at        , zone        ,
+  options                                                                                                  = {}) {
+  const target = rollingHour(at), step = 300_000;
+  const center = { start: Math.ceil(target.start / step) * step, end: Math.floor(target.end / step) * step };
+  const ids = snapshotIds(snapshot, target);
+  const [rows, left, right] = await Promise.all([
+    data.statistics(ids, center, "5minute", zone),
+    data.counters(ids, { start: target.start - step, end: center.start + step }),
+    data.counters(ids, { start: center.end - step, end: target.end }),
+  ]);
+  if (options.endpointPolicy === "estimate") {
+    for (const id of ids) {
+      const state = states[id];
+      const last = right[id]?.at(-1);
+      if (state && normalize(state.state, state.attributes.unit_of_measurement ?? "", "energy").value !== null && (!last || last.at < at)) {
+        right[id] = [...(right[id] ?? []), { at, value: state.state, unit: state.attributes.unit_of_measurement ,
+          issues: ["held_ha_state_endpoint", "freshness_unverified"] }];
+      }
+    }
+  }
+  const rawRead = (samples                                 )         => (id, interval, registryId) => {
+    const key = registryId ?? snapshot.sourceRegistryIds?.[id] ?? id;
+    return counterEnergy(samples[id] ?? [], interval, options.maxGapMs ?? step,
+      snapshot.quality[key]?.intervals ?? [], options.quantum?.[id] ?? null, snapshot.observedFrom);
+  };
+  const parts        = [];
+  if (target.start < center.start) parts.push({ range: { start: target.start, end: center.start }, result:
+    evaluate(snapshot, { start: target.start, end: center.start }, rawRead(left)) });
+  for (const interval of intervals(center, "5minute", zone)) {
+    parts.push({ range: interval, result: evaluate(snapshot, interval, (id, span, ref) => reading(id, span, rows, snapshot, ref)) });
+  }
+  if (center.end < target.end) parts.push({ range: { start: center.end, end: target.end }, result:
+    evaluate(snapshot, { start: center.end, end: target.end }, rawRead(right)) });
+  const result = aggregate(parts, target);
+  return { range: target, result, largest: largest(result), endpointPolicy: options.endpointPolicy ?? "strict" };
+}
+
+
+Object.assign(exports,{sourceParts,snapshotIds,historical,intervals,loadHistorical,loadLatestRolling,liveSources,live,loadRolling});
+},
+"data/periods.ts":(exports,load)=>{
+const {range,} = load("data/model.ts");
+                                                                                   
+                                                                                                          
+const formatters = new Map                             ();
+function local(at        , zone        )        {
+  let formatter = formatters.get(zone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-GB", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+    formatters.set(zone, formatter);
+  }
+  const parts = Object.fromEntries(formatter.formatToParts(at).filter(p => p.type !== "literal").map(p => [p.type, Number(p.value)]));
+  return parts                    ;
+}
+const utc = (p       )         => Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+function instant(p       , zone        )         {
+  let candidate = utc(p);
+  for (let i = 0; i < 4; i++) {
+    const adjustment = utc(p) - utc(local(candidate, zone));
+    if (adjustment === 0) return candidate;
+    candidate += adjustment;
+  }
+  throw new Error("Nonexistent local time");
+}
+function shift(p       , days        )        {
+  const d = new Date(Date.UTC(p.year, p.month - 1, p.day + days));
+  return { ...p, year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate() };
+}
+function period(preset        , now        , zone        )        {
+  const current = local(now, zone);
+  const today = { ...current, hour: 0, minute: 0, second: 0 };
+  let start = today, end = now;
+  switch (preset) {
+    case "today": break;
+    case "yesterday": start = shift(today, -1); end = instant(today, zone); break;
+    case "last7": start = shift(today, -6); break;
+    case "last30": start = shift(today, -29); break;
+    case "month": start = { ...today, day: 1 }; break;
+    case "year": start = { ...today, month: 1, day: 1 }; break;
+  }
+  return range({ start: instant(start, zone), end });
+}
+const rollingHour = (now        )        => range({ start: now - 3_600_000, end: now });
+function customDays(first        , lastInclusive        , zone        )        {
+  function parse(date        )        {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("Invalid date");
+    const [year, month, day] = date.split("-").map(Number)                            ;
+    const p = { year, month, day, hour: 0, minute: 0, second: 0 };
+    const d = new Date(utc(p));
+    if (d.getUTCFullYear() !== year || d.getUTCMonth() + 1 !== month || d.getUTCDate() !== day) throw new Error("Invalid date");
+    return p;
+  }
+  return range({ start: instant(parse(first), zone), end: instant(shift(parse(lastInclusive), 1), zone) });
+}
+function previous(preset                   , selected       , zone        )               {
+  range(selected);
+  if (preset === "custom") return { start: selected.start - (selected.end - selected.start), end: selected.start };
+  const move = (at        )                => {
+    const p = local(at, zone);
+    let shifted       ;
+    if (preset === "month" || preset === "year") {
+      const d = new Date(Date.UTC(p.year - (preset === "year" ? 1 : 0), p.month - 1 - (preset === "month" ? 1 : 0), 1));
+      shifted = { ...p, year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 };
+      if (new Date(Date.UTC(shifted.year, shifted.month, 0)).getUTCDate() < shifted.day) return null;
+    } else shifted = shift(p, preset === "last7" ? -7 : preset === "last30" ? -30 : -1);
+    try {
+      const result = instant(shifted, zone);
+      // Ambiguous repeated wall-clock times do not have one comparable endpoint.
+      if (utc(local(result - 3_600_000, zone)) === utc(shifted) || utc(local(result + 3_600_000, zone)) === utc(shifted)) return null;
+      return result;
+    } catch { return null; }
+  };
+  const start = move(selected.start), end = move(selected.end);
+  return start === null || end === null || end <= start ? null : { start, end };
+}
+class PeriodController    {
+  revision = 0;
+  selected       ;
+  result           = null;
+  constructor(initial       ) { this.selected = range(initial); }
+  async select(next       , fetch                              )                   {
+    this.selected = range(next);
+    this.result = null;
+    const revision = ++this.revision;
+    const result = await fetch(this.selected);
+    if (revision !== this.revision) return false;
+    this.result = result;
+    return true;
+  }
+}
+
+
+Object.assign(exports,{local,instant,period,rollingHour,customDays,previous,PeriodController});
+},
+"chart.ts":(exports,load)=>{
+const {stackParts,} = load("data/dashboard.ts");
+                                             
+const {esc,color,num,pct,clock,date,issueText} = load("format.ts");
+
+class HistoryChart {
+          canvas                   ;         tooltip             ;         observer                ;
+          history                  ;         consumers            ;         zone        ;
+  hidden = new Set        (); mode               = 'bar'; totalLine = true;
+          start = 0;         end        ;         selected = -1;         pinned = false;
+  constructor(canvas                   , tooltip             , history                  , consumers            , zone        ) {
+    this.canvas=canvas;this.tooltip=tooltip;this.history=history;this.consumers=consumers;this.zone=zone;this.end=history.result.bins.length;
+    this.observer=new ResizeObserver(()=>this.draw());this.observer.observe(canvas);
+    canvas.onpointermove=e=>{if(!this.pinned && e.pointerType!=='touch')this.point(e);};
+    canvas.onpointerdown=e=>{const before=this.selected,wasPinned=this.pinned;this.pinned=true;this.point(e);if(wasPinned&&before===this.selected)this.close();};
+    canvas.onpointerleave=()=>{if(!this.pinned){this.selected=-1;this.tooltip.hidden=true;this.draw();}};
+    canvas.onkeydown=e=>{
+      if(e.key==='Escape'){this.close();return;}
+      if(e.key==='ArrowRight'||e.key==='ArrowLeft') {e.preventDefault();this.pinned=true;
+        this.selected=Math.max(this.start,Math.min(this.end-1,this.selected<0?this.start:this.selected+(e.key==='ArrowRight'?1:-1)));this.showTooltip();this.draw();}
+    };
+    this.draw();
+  }
+  destroy(){this.observer.disconnect();this.canvas.onpointermove=null;this.canvas.onpointerdown=null;this.canvas.onpointerleave=null;this.canvas.onkeydown=null;}
+  close(){this.pinned=false;this.selected=-1;this.tooltip.hidden=true;this.draw();}
+  zoom(direction        ){
+    if(!direction){this.start=0;this.end=this.history.result.bins.length;}
+    else {const size=this.end-this.start, next=Math.min(this.history.result.bins.length,Math.max(4,Math.round(size*(direction>0?.5:2))));
+      const center=this.selected>=0?this.selected:(this.start+this.end)/2;this.start=Math.max(0,Math.min(this.history.result.bins.length-next,Math.round(center-next/2)));this.end=this.start+next;}
+    this.selected=-1;this.pinned=false;this.tooltip.hidden=true;this.draw();
+  }
+  toggle(id       ){this.hidden.has(id)?this.hidden.delete(id):this.hidden.add(id);this.draw();}
+          tone(id       ){return id==='__unallocated'?'#7c8da4':id==='__unresolved'?'#e8ba6a':id==='__hidden'?'#536b7e':color(this.consumers.find(c=>c.id===id)?.color??'#aebacb');}
+          point(e             ){const box=this.canvas.getBoundingClientRect();const fraction=(e.clientX-box.left-43)/(box.width-55);
+    this.selected=Math.max(this.start,Math.min(this.end-1,this.start+Math.floor(fraction*(this.end-this.start))));this.showTooltip();this.draw();}
+          showTooltip(){
+    const bin=this.history.result.bins[this.selected];if(!bin)return;
+    const result=bin.result,flows=this.history.binFlows[this.selected] ;
+    const row=(name       ,value       ,tone        )=>`<div class="row"><span>${tone?`<i class="swatch" style="--tone:${tone}"></i> `:''}${esc(name)}</span><span>${value}</span></div>`;
+    this.tooltip.dataset.pinned=String(this.pinned);
+    this.tooltip.innerHTML=`${this.pinned?'<button class="close-tooltip" data-close-tooltip aria-label="Sluit intervaldetails">Sluiten</button>':''}<strong>${esc(date(bin.range.start,this.zone,true))}<br>tot ${esc(date(bin.range.end,this.zone,true))}</strong>`+
+      row('Huishouden',`${num(result.household.value)} kWh`)+result.allocations.map(a=>row(this.consumers.find(c=>c.id===a.id)?.name??a.id,
+        `${num(a.energy.value)} kWh · ${pct(a.share)}`,this.tone(a.id))).join('')+
+      row('Niet toegewezen',`${num(result.unallocated.value)} kWh`,this.tone('__unallocated'))+
+      (result.unresolved.value?row('Onbekend verdeeld',`${num(result.unresolved.value)} kWh`,this.tone('__unresolved')):'')+
+      `<hr>`+row('Zon',`${num(flows.solar.value)} kWh`)+row('Netafname / teruglevering',`${num(flows.gridImport.value)} / ${num(flows.gridExport.value)} kWh`)+
+      row('Batterij laden / ontladen',`${num(flows.batteryCharge.value)} / ${num(flows.batteryDischarge.value)} kWh`)+
+      (result.issues.length?`<p class="warning">${esc(issueText(result.issues))}</p>`:'');
+    this.tooltip.hidden=false;
+    this.canvas.setAttribute('aria-label',`Verbruik ${date(bin.range.start,this.zone,true)} tot ${date(bin.range.end,this.zone,true)}: ${num(result.household.value)} kilowattuur. ${issueText(result.issues)}`);
+  }
+  draw(){
+    const canvas=this.canvas,box=canvas.getBoundingClientRect(),width=box.width,height=box.height;
+    if(width<60||height<60)return;const ratio=Math.min(devicePixelRatio||1,2);
+    canvas.width=Math.round(width*ratio);canvas.height=Math.round(height*ratio);
+    const ctx=canvas.getContext('2d');if(!ctx)return;ctx.scale(ratio,ratio);
+    const left=43,top=15,right=12,bottom=30,w=width-left-right,h=height-top-bottom;
+    const bins=this.history.result.bins.slice(this.start,this.end),count=bins.length;
+    const max=Math.max(.1,...bins.map(b=>b.result.household.value??0))*1.12;
+    const x=(index       )=>left+index*w/count,y=(value       )=>top+h-value/max*h;
+    ctx.font='11px Roboto,system-ui,sans-serif';ctx.fillStyle='#aebacb';ctx.textAlign='right';
+    for(let line=0;line<=4;line++){const value=max*line/4,yy=y(value);ctx.strokeStyle='#303845';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(left,yy);ctx.lineTo(width-right,yy);ctx.stroke();ctx.fillText(num(value),left-8,yy+4);}
+    ctx.textAlign='left';ctx.fillText('kWh',0,10);
+    bins.forEach((bin,index)=>{
+      const parts=stackParts(bin.result,this.hidden),start=x(index),gap=this.mode==='bar'?Math.min(3,w/count*.18):0;
+      if(parts){let base=0;for(const part of parts){ctx.fillStyle=this.tone(part.id);const yy=y(base+part.value),hh=part.value/max*h;
+        ctx.fillRect(start+gap/2,yy,Math.max(.2,w/count-gap),hh);
+        if(part.kind==='unresolved'||part.kind==='hidden'){ctx.save();ctx.beginPath();ctx.rect(start+gap/2,yy,w/count-gap,hh);ctx.clip();ctx.strokeStyle='#11141899';ctx.lineWidth=1;
+          for(let dx=start-h;dx<start+w/count;dx+=7){ctx.beginPath();ctx.moveTo(dx,yy+hh);ctx.lineTo(dx+hh,yy);ctx.stroke();}ctx.restore();}base+=part.value;}
+      }else{ctx.fillStyle='#e8ba6a';ctx.fillRect(start+1,top+h-4,Math.max(1,w/count-2),3);}
+    });
+    if(this.totalLine){ctx.strokeStyle='#e9f2fc';ctx.lineWidth=1.4;ctx.beginPath();let active=false;
+      bins.forEach((bin,index)=>{const v=bin.result.household.value;if(v===null||v<0){active=false;return;}const xx=x(index)+w/count/2,yy=y(v);active?ctx.lineTo(xx,yy):ctx.moveTo(xx,yy);active=true;});ctx.stroke();}
+    const labels=Math.max(2,Math.min(7,Math.floor(w/90)));ctx.fillStyle='#aebacb';ctx.textAlign='center';
+    for(let i=0;i<labels;i++){const index=Math.round(i*(count-1)/(labels-1)),bin=bins[index];if(!bin)continue;
+      const label=this.history.range.end-this.history.range.start<=90_000_000?clock(bin.range.start,this.zone):date(bin.range.start,this.zone);
+      ctx.fillText(label,x(index)+w/count/2,height-7);}
+    if(this.selected>=this.start&&this.selected<this.end){ctx.strokeStyle='#ffffffa0';ctx.lineWidth=1;const xx=x(this.selected-this.start)+w/count/2;ctx.beginPath();ctx.moveTo(xx,top);ctx.lineTo(xx,top+h);ctx.stroke();}
+  }
+}
+
+Object.assign(exports,{HistoryChart});
+},
+"format.ts":(exports,load)=>{
+                                               
+const esc = (value         )         => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c] ));
+const color = (value        )         => /^#[0-9a-f]{6}$/i.test(value) ? value : '#aebacb';
+const number = new Intl.NumberFormat('nl-NL', { maximumFractionDigits: 2 });
+const precise = new Intl.NumberFormat('nl-NL', { maximumFractionDigits: 3 });
+const num = (value               )         => value === null ? '—' : (Math.abs(value)>0&&Math.abs(value)<.01?precise:number).format(value);
+const energy = (reading                            )         => reading?.value === null || reading?.value === undefined ? '—' : `${num(reading.value)} <small>kWh</small>`;
+const power = (reading                            )         => reading?.value === null || reading?.value === undefined ? 'Onbekend' :
+  Math.abs(reading.value) >= 1000 ? `${num(reading.value/1000)} kW` : `${num(reading.value)} W`;
+const pct = (value               )         => value === null ? '—' : `${num(value)}%`;
+const date = (at        , zone        , time = false)         => new Intl.DateTimeFormat('nl-NL',
+  {timeZone:zone, day:'numeric', month:'short', ...(time ? {hour:'2-digit',minute:'2-digit',timeZoneName:'shortOffset'} : {})}).format(at);
+const clock = (at        , zone        )         => new Intl.DateTimeFormat('nl-NL', {timeZone:zone,hour:'2-digit',minute:'2-digit'}).format(at);
+const icon = (name        )         => `<ha-icon icon="${esc(/^mdi:[a-z0-9-]+$/.test(name) ? name : 'mdi:power-plug')}"></ha-icon>`;
+const issueText = (issues          )         => {
+  const messages           = [];
+  if (issues.some(i => ['negative_unallocated','negative_household','children_exceed_parent'].includes(i))) messages.push('In één of meer intervallen is een negatieve energiebalans gevonden; controleer meetgrenzen en gelijktijdigheid.');
+  if (issues.some(i => ['unknown','unavailable','invalid','observer_gap','missing_interval','incomplete','sampling_gap','partial_measurement_binding'].includes(i))) messages.push('Meetgegevens ontbreken of zijn onderbroken.');
+  if (issues.includes('partial_measurement_period')) messages.push('Een verbruiker is slechts een deel van deze periode gemeten.');
+  if (issues.includes('historically_unobserved')) messages.push('Beschikbaarheid vóór de registratie is niet bevestigd.');
+  if (issues.includes('freshness_unverified')) messages.push('Beschikbaarheid en nauwkeurigheid zijn niet onafhankelijk bevestigd.');
+  return messages.join(' ') || (issues.length ? 'Meetkwaliteit is beperkt.' : '');
+};
+
+Object.assign(exports,{esc,color,num,energy,power,pct,date,clock,icon,issueText});
+},
+"view.ts":(exports,load)=>{
+const {categoryEnergy,netBattery,netGrid,stackParts,visibleBalance,} = load("data/dashboard.ts");
+const {live,liveSources,} = load("data/pipeline.ts");
+const {rank,sum,} = load("data/model.ts");
+                                             
+const {color,esc,energy,icon,num,pct,power,clock,date,issueText} = load("format.ts");
+
+                           
+                                                                              
+                                                                                                                 
+ 
+                                                                       
+const tone = { solar:'#f5c65c',grid:'#71b7ec',battery:'#b69af7',home:'#8dd5c2',unallocated:'#7c8da4' };
+const empty = (text       ) => `<div class="empty">${icon('mdi:chart-box-outline')}<span>${esc(text)}</span></div>`;
+const sourceRows = (flows             )        => [
+  ['Netafname',flows?.gridImport,'+'],['Zonneproductie',flows?.solar,'+'],['Batterij ontladen',flows?.batteryDischarge,'+'],
+  ['Teruglevering',flows?.gridExport,'−'],['Batterij laden',flows?.batteryCharge,'−']
+].map(([name,value,sign])=>`<div class="balance-line"><span>${sign} ${name}</span><span>${energy(value           )}</span></div>`).join('');
+function compare(current                  ,old                  )        {
+  if(current?.value===null||current?.value===undefined||!old||old.value===null||old.value<=0)return '';
+  const delta=(current.value-old.value)/old.value*100;
+  return `<div class="subtle">${delta>0?'+':''}${num(delta)}% t.o.v. vorige periode</div>`;
+}
+function summaries(v         )        {
+  const b=visibleBalance(v.history),f=v.history.result.totals.household.value===null?v.history.knownFlows:v.history.flows;
+  const partial=v.history.coverage<1,subtitle=partial?'Subtotaal · bekende intervallen':'Geselecteerde periode';
+  const comparable=v.history.numericalComplete&&v.previous?.numericalComplete;
+  const old=comparable?v.previous :null;
+  const card=(name       ,ic       ,t       ,value       ,detail       ,extra='')=>`<section class="panel summary" style="--tone:${t}"><h2>${icon(ic)}${name}</h2><div class="value">${value}</div>${extra}<div class="detail">${detail}</div></section>`;
+  const r=v.rolling, winner=r?.largest.winner,consumer=winner?v.snapshot.consumers.find(c=>c.id===winner.id):null;
+  const rollingTime=r?.dataThrough?`${clock(r.range.start,v.zone)}–${clock(r.range.end,v.zone)} · ${Math.max(0,Math.round((r.requestedAt-r.range.end)/60_000))} min achterstand`:'';
+  return card('Huishoudelijk verbruik','mdi:home-lightning-bolt',tone.home,energy(b?.household),subtitle,old?compare(b?.household,old.result.totals.household):'')+
+    card('Zonneproductie','mdi:solar-power',tone.solar,energy(f?.solar),subtitle,old?compare(f?.solar,old.flows.solar):'')+
+    card('Netbalans','mdi:transmission-tower',tone.grid,energy(f?netGrid(f):null),f?`Afname ${num(f.gridImport.value)} · terug ${num(f.gridExport.value)} kWh`:'Onvolledige meetgegevens',old&&f?compare(netGrid(f),netGrid(old.flows)):'')+
+    card('Thuisbatterijen','mdi:battery-charging',tone.battery,energy(f?netBattery(f):null),f?`Laden ${num(f.batteryCharge.value)} · ontladen ${num(f.batteryDischarge.value)} kWh`:'Onvolledige meetgegevens')+
+    card('EV laden','mdi:ev-station','#38BDF8',energy(categoryEnergy(v.snapshot,b,'ev')),subtitle,old?compare(categoryEnergy(v.snapshot,b,'ev'),categoryEnergy(v.snapshot,old.result.totals,'ev')):'')+
+    card('Grootste · laatste 60 min',consumer?.icon??'mdi:clock-outline',consumer?color(consumer.color):'#aebacb',winner?energy(winner.energy):'—',
+      winner?`${pct(winner.share)} van huishouden${r?.largest.ties.length?' · gedeelde plaats':!r?.largest.certain?' · voorlopig':''}<br><span class="subtle">${esc(rollingTime)}</span>`:
+      r?.largest.complete?'Geen positief gemeten verbruik':'Onvoldoende meetgegevens',
+      `<div class="leader-name" title="${esc(consumer?.name??'')}">${esc(consumer?.name??'Meetvenster onvolledig')}</div>`);
+}
+function historicalView(v         )        {
+  const h=v.history,b=visibleBalance(h),parts=b?stackParts(b):null;
+  const coverage=h.coverage<1?`Subtotaal · ${pct(h.coverage*100)} van de tijd meetbaar`:'Alle huishoudintervallen aanwezig';
+  const issues=h.result.totals.issues;
+  const f=h.result.totals.household.value===null?h.knownFlows:h.flows;
+  const legend=v.snapshot.consumers.filter(c=>h.result.bins.some(b=>b.result.allocations.some(a=>a.id===c.id))).map(c=>
+    `<button data-consumer="${esc(c.id)}" aria-pressed="true" title="${esc(c.name)}"><i class="swatch" style="--tone:${color(c.color)}"></i>${esc(c.name)}</button>`).join('');
+  return `<div class="primary"><section class="panel chart-panel"><div class="panel-head"><div><h2>Verbruik door de tijd</h2><p>${h.resolution==='15minute'?'15 minuten':h.resolution==='hour'?'Uurintervallen':'Dagintervallen'} · kWh per interval</p></div>
+    <div class="controls" aria-label="Grafiekweergave"><button data-chart="bar" aria-pressed="true">Balken</button><button data-chart="area" aria-pressed="false">Vlakken</button><button data-chart="total" aria-pressed="true">Totaal</button><button data-chart="in" aria-label="Inzoomen">${icon('mdi:magnify-plus-outline')}</button><button data-chart="out" aria-label="Uitzoomen">${icon('mdi:magnify-minus-outline')}</button><button data-chart="reset" aria-label="Zoom herstellen">${icon('mdi:fit-to-screen-outline')}</button></div></div>
+    <div class="chart-wrap"><canvas tabindex="0" role="img" aria-label="Gestapeld energieverbruik. Gebruik de pijltjestoetsen voor meetintervallen en Escape om details te sluiten."></canvas><div class="tooltip" hidden></div></div>
+    <div class="legend" aria-label="Gemeten verbruikers">${legend}<span class="muted"><i class="swatch" style="--tone:${tone.unallocated}"></i> Niet toegewezen</span><span data-hidden-label hidden class="muted"><i class="swatch" style="--tone:#536b7e"></i> Verborgen gemeten</span>${h.result.bins.some(bin=>bin.result.unresolved.value!==null&&bin.result.unresolved.value>0)?'<span class="muted"><i class="swatch" style="--tone:#e8ba6a"></i> Onbekend verdeeld</span>':''}${h.result.bins.some(bin=>stackParts(bin.result)===null)?'<span class="muted"><i class="swatch" style="--tone:#e8ba6a"></i> Onvolledig interval</span>':''}</div>
+    <div class="chart-status">${esc(coverage)} · bijgewerkt t/m ${esc(date(h.range.end,v.zone,true))}</div></section>
+    <section class="panel flow-panel"><div class="panel-head"><div><h2>Energiestromen</h2><p>Live vermogen · AC-meetgrens</p></div>${icon('mdi:lightning-bolt')}</div><div id="live-flow"></div></section></div>
+    <div class="analysis"><section class="panel"><div class="panel-head"><div><h2>Energiebalans</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'}</p></div></div><div class="balance-list">${sourceRows(f)}<div class="balance-line total"><span>Huishouden</span><span>${energy(b?.household)}</span></div></div>
+    <details class="quality"><summary>Meetkwaliteit${issues.length?' · beperkt':''}</summary><p>${esc(issueText(issues)||'Geen geregistreerde onderbrekingen in deze periode.')}</p><p>Alle richtingen zijn afzonderlijk gemeten. Een onderbreking wordt niet als nul verwerkt. Historie vóór plaatsing van een meter blijft niet toegewezen.</p></details></section>
+    <section class="panel"><div class="panel-head"><div><h2>Verdeling verbruik</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'}</p></div></div>${b&&parts&&b.unallocated.value!==null&&b.allocations.every(a=>a.energy.value!==null)?donut(v,b)+(issues.some(i=>['negative_unallocated','negative_household','children_exceed_parent'].includes(i))?'<p class="warning">Afwijkende intervallen · zie meetkwaliteit.</p>':''):empty('Verdeling onvolledig door ontbrekende of tegenstrijdige metingen.')}</section>
+    <section class="panel rank-panel"><div class="panel-head"><div><h2>Gemeten verbruikers</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'} · aflopend verbruik</p></div><span class="muted">${v.snapshot.consumers.length} geregistreerd</span></div>${b?ranking(v,b):empty('Geen volledig meetbaar huishoudinterval.')}</section></div>
+    <div class="equipment" id="equipment"></div>
+    <div class="footnote"><span>Vermogen in W / kW · energie in kWh · ${esc(v.zone)}</span><span>Laatste uur en livewaarden volgen hun eigen meetmoment.</span></div>`;
+}
+function donut(v         ,b        )        {
+  const parts=stackParts(b) ;const total=b.household.value ;
+  const entries=parts.filter(p=>p.value>0).map(p=>({name:p.id==='__unallocated'?'Niet toegewezen':v.snapshot.consumers.find(c=>c.id===p.id)?.name??'Onbekend',
+    tone:p.id==='__unallocated'?tone.unallocated:color(v.snapshot.consumers.find(c=>c.id===p.id)?.color??'#aebacb'),value:p.value}));
+  let offset=0;const circles=entries.map(p=>{const size=total>0?p.value/total*100:0;const circle=`<circle cx="100" cy="100" r="72" fill="none" stroke="${p.tone}" stroke-width="24" pathLength="100" stroke-dasharray="${size} ${100-size}" stroke-dashoffset="${-offset}" transform="rotate(-90 100 100)"><title>${esc(p.name)}: ${num(p.value)} kWh · ${pct(size)}</title></circle>`;offset+=size;return circle;}).join('');
+  return `<div class="donut-area"><svg viewBox="0 0 200 200" role="img" aria-label="Verdeling totaal ${num(total)} kilowattuur"><circle cx="100" cy="100" r="72" fill="none" stroke="#303845" stroke-width="24"/>${circles}<text x="100" y="98" text-anchor="middle" fill="#edf2f7" font-size="23" font-weight="600">${num(total)}</text><text x="100" y="120" text-anchor="middle" fill="#aebacb" font-size="12">kWh totaal</text></svg><div class="distribution-list">${entries.map(p=>`<div><div class="name" title="${esc(p.name)}"><i class="swatch" style="--tone:${p.tone}"></i> ${esc(p.name)}</div><div class="amount">${num(p.value)} kWh · ${pct(total>0?p.value/total*100:null)}</div></div>`).join('')||'<p class="muted">Geen verbruik gemeten.</p>'}</div></div>`;
+}
+function ranking(v         ,b        )        {
+  const known=rank(b), unknown=b.allocations.filter(a=>a.energy.value===null),largest=known[0]?.energy.value??0;
+  const items=[...known,...unknown].map(a=>{const c=v.snapshot.consumers.find(c=>c.id===a.id);const partial=a.energy.issues.includes('partial_measurement_period');
+    return `<div style="--tone:${color(c?.color??'#aebacb')}"><div class="rank-head">${icon(c?.icon??'mdi:power-plug')}<span class="name" title="${esc(c?.name??a.id)}">${esc(c?.name??a.id)}</span><span class="amount">${energy(a.energy)}</span></div><div class="rank-meta"><span>${a.energy.value===null?'Onvolledig':partial?'Vanaf meetstart':'Gemeten aandeel'}</span><span>${pct(a.share)}</span></div><div class="bar"><span style="width:${a.energy.value!==null&&largest>0?Math.min(100,Math.max(0,a.energy.value/largest*100)):0}%"></span></div></div>`;
+  }).join('');
+  const inactive=v.snapshot.consumers.filter(c=>!b.allocations.some(a=>a.id===c.id));
+  return `<div class="ranking">${items||'<p class="muted">Geen verbruikers gemeten in deze periode.</p>'}${inactive.map(c=>`<div class="muted">${esc(c.name)} · ${c.bindings.some(binding=>binding.start<v.history.range.end&&(binding.end===null||binding.end>v.history.range.start))?'geen bruikbaar interval':'buiten meetperiode'}</div>`).join('')}</div><div class="balance-line residual"><span><i class="swatch" style="--tone:${tone.unallocated}"></i> Niet toegewezen</span><span>${energy(b.unallocated)}</span></div>${b.unallocated.value!==null&&b.unallocated.value<0?'<p class="warning">Negatief restant: meetbalans controleren.</p>':''}`;
+}
+function liveView(v         ,states                                 ,at       )        {
+  const b=live(v.snapshot,states,at),s=liveSources(v.snapshot,states,at);
+  const node=(x       ,y       ,label       ,value       ,t       )=>`<g><rect x="${x-48}" y="${y-26}" width="96" height="52" rx="10" fill="#222e3b" stroke="#405368"/><text x="${x}" y="${y-5}" text-anchor="middle" fill="#c6d0dd" font-size="11">${esc(label)}</text><text x="${x}" y="${y+14}" text-anchor="middle" fill="${t}" font-size="13" font-weight="600">${esc(value)}</text></g>`;
+  const arrow=(path       ,t       ,m        )=>`<path d="${path}" fill="none" stroke="${m.value===null?'#5c6571':m.value>0?t:'#364454'}" stroke-width="${m.value&&m.value>0?2.5:1}" ${m.value===null?'stroke-dasharray="4 4"':''} marker-end="url(#${m.value===null?'unknown':t.slice(1)})"/>`;
+  const markers=[...Object.values(tone),'#5c6571'].map(t=>`<marker id="${t==='#5c6571'?'unknown':t.slice(1)}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="${t}"/></marker>`).join('');
+  const top=rank(b).slice(0,4),other=rank(b).slice(4);const list=(name       ,value       ,t       )=>`<div class="row"><span><i class="swatch" style="--tone:${t}"></i> ${esc(name)}</span><strong>${esc(value)}</strong></div>`;
+  return `<div class="flow-content"><div><svg viewBox="0 0 360 225" role="img" aria-label="Live energiestromen: huishouden ${esc(power(b.household))}"><defs>${markers}</defs>
+    ${arrow('M180 59 V91',tone.solar,s.solar)}${arrow('M101 112 H126',tone.grid,s.gridImport)}${arrow('M126 130 H101',tone.grid,s.gridExport)}${arrow('M234 112 H259',tone.battery,s.batteryCharge)}${arrow('M259 130 H234',tone.battery,s.batteryDischarge)}
+    ${node(180,32,'Zon',power(s.solar),tone.solar)}${node(52,121,'Elektriciteitsnet',power(netGrid(s)),tone.grid)}${node(180,121,'Huishouden',power(b.household),tone.home)}${node(308,121,'Batterijen',power(netBattery(s)),tone.battery)}
+    <text x="180" y="180" text-anchor="middle" fill="#aebacb" font-size="10">Net: afname ${esc(power(s.gridImport))} · terug ${esc(power(s.gridExport))}</text><text x="180" y="198" text-anchor="middle" fill="#aebacb" font-size="10">Batterij: laden ${esc(power(s.batteryCharge))} · ontladen ${esc(power(s.batteryDischarge))}</text><text x="180" y="217" text-anchor="middle" fill="#aebacb" font-size="10">${esc(clock(at,v.zone))} · actuele sensorstanden</text></svg></div><div class="flow-consumers"><p class="muted">Binnen het huishouden</p>${top.map(a=>{const c=v.snapshot.consumers.find(c=>c.id===a.id);return list(c?.name??a.id,power(a.energy),color(c?.color??'#aebacb'));}).join('')}${other.length?list(`Overige gemeten (${other.length})`,power(sum(other.map(a=>a.energy))),'#536b7e'):''}${b.allocations.filter(a=>a.energy.value===null).map(a=>list(v.snapshot.consumers.find(c=>c.id===a.id)?.name??a.id,'Onbekend','#aebacb')).join('')}${list('Niet toegewezen',power(b.unallocated),tone.unallocated)}${b.issues.some(i=>['negative_unallocated','negative_household','children_exceed_parent'].includes(i))?'<p class="warning">Meetbalans wijkt af.</p>':''}</div></div>`;
+}
+function equipmentView(v         ,states                                 ,at       ,equipment          )        {
+  const b=live(v.snapshot,states,at),f=liveSources(v.snapshot,states,at),d=v.day;
+  // Equipment daily totals use the entire day, independently of the global selector.
+  const df=d?.flows,ev=categoryEnergy(v.snapshot,b,'ev');
+  const card=(label       ,ic       ,t       ,value       ,detail       ,extra='')=>`<section class="panel" style="--tone:${t}"><div class="status-title">${icon(ic)}<h2>${label}</h2><span class="tag">Live</span></div><div class="equipment-value">${esc(value)}</div>${extra}<div class="equipment-details">${detail}</div></section>`;
+  const soc=equipment.soc.map((id,i)=>{const state=id?states[id]:undefined;const n=state&&state.state!==''&&state.attributes.unit_of_measurement==='%'&&Number.isFinite(Number(state.state))?Number(state.state):null;return `<span>Batterij ${i+1}: ${n!==null&&n>=0&&n<=100?num(n)+'%':'onbekend'}</span>`;}).join('');
+  const translations                      ={suspended:'Laden onderbroken',charging:'Aan het laden',error:'Foutmelding',fault:'Storing',invalid:'Ongeldige status',no_ev_connected:'Geen auto aangesloten'};
+  const status=equipment.evStatus.map(id=>states[id]?.state).filter(s=>typeof s==='string'&&!['unknown','unavailable'].includes(s          )).map(s=>translations[String(s)]??String(s));
+  return card('Zonnepanelen','mdi:solar-power',tone.solar,power(f.solar),`<span>Vandaag ${energy(df?.solar)}</span><span>Eigen Enphase-meting</span>`)+
+    card('Thuisbatterijen','mdi:battery-charging',tone.battery,power(netBattery(f)),`<span>Vandaag laden ${energy(df?.batteryCharge)}</span><span>Ontladen ${energy(df?.batteryDischarge)}</span>`,`<div class="soc">${soc||'<span>Laadtoestand onbekend</span>'}</div>`)+
+    card('Peblar laadpaal','mdi:ev-station','#38BDF8',power(ev),`<span>Vandaag ${energy(d?categoryEnergy(v.snapshot,d.result.totals,'ev'):null)}</span><span>Onderdeel huishouden</span>`,status.length?`<p class="muted">${esc(status.join(' · '))}</p>`:'');
+}
+
+Object.assign(exports,{summaries,historicalView,liveView,equipmentView});
+},
+"styles.ts":(exports,load)=>{
+const styles = `
+:host{display:block;container-type:inline-size;color:#edf2f7;background:#111418;font:14px/1.45 var(--paper-font-body1_-_font-family,Roboto,system-ui,sans-serif);color-scheme:dark;--muted:#aebacb;--border:#303845;--panel:#1b2027;--accent:#38bdf8;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}::selection{background:#155e75;color:#fff}button,input,select{font:inherit}button{min-height:44px;cursor:pointer;color:inherit;background:#222a35;border:1px solid var(--border);border-radius:8px;padding:8px 13px;transition:background .15s}button:hover{background:#313d4d}button[aria-pressed=true],button.active{background:#123b51;border-color:#38bdf8;color:#e2f6ff}button:disabled{cursor:default;opacity:.45}button:focus-visible,input:focus-visible,select:focus-visible,canvas:focus-visible,summary:focus-visible{outline:2px solid #7dd3fc;outline-offset:3px}input,select{min-height:44px;color:inherit;background:#111820;border:1px solid var(--border);border-radius:8px;padding:7px 10px;caret-color:var(--accent)}h1,h2,h3,p{margin:0}h1{font-size:24px;font-weight:600;letter-spacing:-.02em}h2{font-size:16px;font-weight:600}h3{font-size:14px;font-weight:500}small,.muted{color:var(--muted);font-size:12px}.page{max-width:1800px;margin:auto;padding:20px;display:grid;gap:16px}.heading,.panel-head,.row,.legend,.controls,.dates{display:flex;align-items:center;gap:10px}.heading{justify-content:space-between;flex-wrap:wrap}.heading p{margin-top:2px}.periods{display:flex;gap:5px;flex-wrap:wrap}.periods button{padding-inline:11px}.period-info{font-size:12px;color:var(--muted);margin-top:7px}.dates{flex-wrap:wrap;margin-top:12px}.dates label{display:grid;gap:4px}.dates[hidden]{display:none}.summaries{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px}.panel{background:var(--panel);border:1px solid var(--border);border-radius:14px;min-width:0;padding:18px}.summary{padding:15px;min-height:149px;display:flex;flex-direction:column;gap:8px}.summary h2{font-size:13px;font-weight:400;color:#c6d0dd;display:flex;gap:8px;align-items:center}.summary ha-icon{--mdc-icon-size:20px;color:var(--tone,#aebacb)}.summary .value{font-size:25px;font-weight:600;line-height:1.2;overflow-wrap:anywhere}.summary .value small{font-size:14px;font-weight:400}.summary .detail{font-size:12px;color:var(--muted);margin-top:auto}.summary .leader-name{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.summary .subtle{font-size:11px}.primary{display:grid;grid-template-columns:minmax(0,2.3fr) minmax(310px,1fr);gap:16px}.analysis{display:grid;grid-template-columns:1fr 1fr 1.25fr;gap:16px}.equipment{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.panel-head{justify-content:space-between;align-items:flex-start;margin-bottom:14px;flex-wrap:wrap}.panel-head p{font-size:12px;color:var(--muted);margin-top:4px}.controls{gap:5px;flex-wrap:wrap}.controls button{min-width:44px;padding:7px 10px;font-size:12px}.chart-wrap{position:relative;height:290px}.chart-wrap canvas{width:100%;height:100%;display:block;touch-action:pan-y;border-radius:6px}.chart-status{min-height:20px;font-size:12px;color:var(--muted);margin-top:4px}.legend{flex-wrap:wrap;gap:4px 12px;margin-top:9px}.legend button{font-size:12px;border:0;background:none;padding:4px 0;min-height:44px;color:#cbd5e1;display:flex;align-items:center;gap:7px}.legend button[aria-pressed=false]{opacity:.55;text-decoration:line-through}.swatch{display:inline-block;width:9px;height:9px;border-radius:3px;background:var(--tone);flex:none}.tooltip{position:absolute;z-index:3;inset:8px 8px auto auto;width:min(360px,calc(100% - 16px));max-height:260px;overflow:auto;background:#111820f7;border:1px solid #58687b;border-radius:10px;padding:12px;pointer-events:none;font-size:12px}.tooltip[hidden]{display:none}.tooltip[data-pinned=true]{pointer-events:auto;overscroll-behavior:contain;touch-action:pan-y}.close-tooltip{float:right;margin:0 0 5px 8px;padding:5px 9px;font-size:12px}.tooltip strong{display:block;margin-bottom:7px}.tooltip .row{justify-content:space-between;gap:8px;padding:2px 0}.tooltip .row span:first-child{min-width:0;overflow-wrap:anywhere}.tooltip .warning{margin-top:6px}.balance-list{display:grid;gap:10px}.balance-line{display:flex;justify-content:space-between;gap:12px;font-size:13px}.balance-line.total{border-top:1px solid var(--border);padding-top:12px;font-size:15px;font-weight:600}.balance-line small{font-size:11px}.warning{color:#fcd28a;font-size:12px}.notice{color:#d0d9e5;font-size:12px}.quality{margin-top:12px;padding-top:10px;border-top:1px solid var(--border)}details summary{cursor:pointer;min-height:32px;color:#fcd28a;font-size:12px}details p{color:var(--muted);font-size:12px;max-width:75ch;padding:5px 0}.donut-area{display:grid;grid-template-columns:minmax(130px,1fr) minmax(100px,1fr);align-items:center;gap:12px}.donut-area svg{width:100%;max-height:190px}.distribution-list{display:grid;gap:8px;min-width:0;max-height:200px;overflow:auto;scrollbar-color:#58687b #1b2027}.distribution-list .name{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.distribution-list .amount{font-size:11px;color:var(--muted)}.ranking{display:grid;gap:13px;max-height:265px;overflow:auto;padding-right:5px;scrollbar-color:#58687b #1b2027}.rank-head{display:flex;align-items:center;gap:8px;font-size:13px}.rank-head ha-icon{--mdc-icon-size:18px;color:var(--tone)}.rank-head .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.rank-head .amount{white-space:nowrap}.rank-meta{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin:3px 0 4px 26px}.bar{height:5px;background:#303845;border-radius:5px;margin-left:26px;overflow:hidden}.bar span{display:block;height:100%;background:var(--tone);border-radius:5px}.residual{margin-top:13px;border-top:1px solid var(--border);padding-top:12px}.flow-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:center;gap:4px;margin:12px 0}.flow-node{text-align:center;font-size:12px}.flow-node ha-icon{--mdc-icon-size:24px;display:block;margin:0 auto 4px;color:var(--tone)}.flow-node strong{display:block;font-size:14px;margin-top:4px}.flow-node.home{background:#222e3b;padding:14px 3px;border-radius:12px;border:1px solid #4b657d}.flow-lines svg{width:100%;height:96px;display:block}.flow-lines text{font:11px Roboto,system-ui;fill:#aebacb}.flow-consumers{display:grid;gap:7px;margin-top:12px}.flow-consumers .row{justify-content:space-between;font-size:12px}.flow-consumers .row span:first-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.status-title{display:flex;align-items:center;gap:10px;margin-bottom:9px}.status-title ha-icon{--mdc-icon-size:23px;color:var(--tone)}.status-title .tag{margin-left:auto;color:var(--muted);font-size:11px}.equipment-value{font-size:25px;font-weight:600;margin-bottom:6px}.equipment-details{font-size:12px;color:var(--muted);display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}.soc{display:flex;gap:12px;flex-wrap:wrap;margin:7px 0;font-size:12px}.empty{min-height:160px;display:grid;place-content:center;text-align:center;gap:7px;color:var(--muted);font-size:13px}.empty ha-icon{margin:0 auto;--mdc-icon-size:28px}.skeleton{height:20px;background:#2a3441;border-radius:5px;margin:8px 0;max-width:70%}.skeleton.big{height:34px;max-width:80%}.error{padding:16px;border:1px solid #a96d40;border-radius:12px;background:#30251e;color:#ffddb0;display:flex;justify-content:space-between;gap:16px;align-items:center}.footnote{font-size:11px;color:var(--muted);display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@container(min-width:1600px){.chart-wrap{height:330px}.summary{min-height:155px}.summary .value{font-size:29px}}
+@container(max-width:1200px){.summaries{grid-template-columns:repeat(3,minmax(0,1fr))}.summary{min-height:132px}.primary{grid-template-columns:minmax(0,1.8fr) minmax(280px,1fr)}.analysis{grid-template-columns:1fr 1fr}.analysis .rank-panel{grid-column:1/-1}.ranking{grid-template-columns:repeat(2,minmax(0,1fr));max-height:none}.donut-area{grid-template-columns:minmax(140px,1fr) 1fr}}
+@container(max-width:850px){.page{padding:12px;gap:12px}.primary{grid-template-columns:1fr}.flow-panel .flow-content{display:grid;grid-template-columns:1fr 1fr;gap:20px}.analysis{gap:12px}.equipment{gap:12px}.panel{padding:14px}.summary .value{font-size:23px}.chart-wrap{height:275px}.donut-area{grid-template-columns:1fr}.donut-area svg{max-height:160px}.distribution-list{grid-template-columns:1fr 1fr}.heading{align-items:flex-start}.periods{gap:4px}.periods button{padding:7px 9px}}
+@container(max-width:580px){.summaries{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.analysis,.equipment{grid-template-columns:1fr}.analysis .rank-panel{grid-column:auto}.ranking{grid-template-columns:1fr}.flow-panel .flow-content{grid-template-columns:1fr}.donut-area{grid-template-columns:1fr 1fr}.distribution-list{grid-template-columns:1fr}.summary{min-height:136px}.chart-wrap{height:250px}h1{font-size:22px}.panel-head{gap:10px}.tooltip{max-height:220px}.page{padding:10px}.footnote{font-size:10px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+`;
+
+Object.assign(exports,{styles});
+}};const cache=Object.create(null);function load(id){if(cache[id])return cache[id];if(!factories[id])throw new Error('Unknown module '+id);const exports=cache[id]={};factories[id](exports,load);return exports;}load('card.ts');})();

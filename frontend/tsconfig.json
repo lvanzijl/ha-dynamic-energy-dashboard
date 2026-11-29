@@ -10,5 +10,5 @@
     "noEmit": true,
     "lib": ["ES2023", "DOM"]
   },
-  "include": ["src/data/**/*.ts"]
+  "include": ["src/**/*.ts"]
 }
