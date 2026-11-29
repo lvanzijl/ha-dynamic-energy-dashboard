@@ -76,6 +76,30 @@ export async function loadHistorical(data: NativeData, snapshot: Snapshot, targe
   const rows = await data.statistics(snapshotIds(snapshot, target), target, resolution === "15minute" ? "5minute" : resolution, zone);
   return historical(snapshot, target, intervals(target, resolution, zone), rows);
 }
+export async function loadLatestRolling(data: NativeData, snapshot: Snapshot, at: number, zone: string, maxLagMs = 600_000) {
+  if (!Number.isFinite(at) || !Number.isFinite(maxLagMs) || maxLagMs < 0 || maxLagMs > 3_600_000) throw new Error("Invalid rolling freshness limit");
+  const step = 300_000, closedEnd = Math.floor(at / step) * step;
+  const search = { start: Math.floor((closedEnd - 3_600_000 - maxLagMs) / step) * step, end: closedEnd };
+  const rows = await data.statistics(snapshotIds(snapshot, search), search, "5minute", zone);
+  let end = closedEnd, reason: string | null = null;
+  // Only meters active at the endpoint determine its age. Retired sources remain in the interval balance.
+  while (true) {
+    const ids = snapshotIds(snapshot, { start: end - 0.001, end });
+    const ends = ids.map(id => Math.max(-Infinity, ...(rows[id] ?? []).filter(r => r.end <= end && r.end % step === 0).map(r => r.end)));
+    const common = Math.min(...ends);
+    if (!Number.isFinite(common)) { reason = "missing_rolling_statistics"; break; }
+    if (at - common > maxLagMs) { reason = "stale_rolling_statistics"; break; }
+    if (common === end) break;
+    end = common;
+  }
+  const target = rollingHour(end);
+  // Never search backwards past a hole or unavailable interval to manufacture a winner.
+  const result = reason ? evaluate(snapshot, target, () => missing(reason!)) :
+    historical(snapshot, target, intervals(target, "5minute", zone), rows).totals;
+  return { requestedAt: at, range: target, dataThrough: reason ? null : end,
+    lagMs: reason ? null : at - end, resolution: "5minute" as const, result,
+    largest: largest(result), reason, endpointPolicy: "completed_statistics" as const };
+}
 function positive(reading: Measure): Measure {
   return reading.value !== null && reading.value < 0 ? missing("negative_consumer_or_source") : reading;
 }

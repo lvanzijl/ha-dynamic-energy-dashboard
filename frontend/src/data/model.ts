@@ -120,17 +120,23 @@ export function rank(result: Balance): Allocation[] {
   return result.allocations.filter(a => a.energy.value !== null).sort((a, b) =>
     b.energy.value! - a.energy.value! || a.id.localeCompare(b.id));
 }
-export function largest(result: Balance): { winner: Allocation | null; certain: boolean; ties: string[] } {
+export function largest(result: Balance): { winner: Allocation | null; certain: boolean; ties: string[]; complete: boolean } {
+  const complete = result.household.value !== null && result.unallocated.value !== null &&
+    result.allocations.every(c => c.energy.value !== null) && !result.issues.some(i =>
+      ["children_exceed_parent", "negative_household", "negative_unallocated", "unknown", "unavailable", "invalid", "observer_gap"].includes(i));
+  if (!complete) return { winner: null, certain: false, ties: [], complete: false };
   const ranked = rank(result);
   const first = ranked[0];
   const trustworthy = result.household.value !== null && result.allocations.every(c => c.energy.value !== null) &&
     result.issues.every(i => !["children_exceed_parent", "negative_household", "negative_unallocated", "estimated_boundary",
       "sampling_gap", "synthetic_start_snapshot", "freshness_unverified", "historically_unobserved", "partial_measurement_period"].includes(i));
-  if (!first || first.energy.value! <= 0) return { winner: null, certain: trustworthy && result.allocations.every(c => c.energy.uncertainty !== null), ties: [] };
+  if (!first || first.energy.value! <= 0) return { winner: null, certain: trustworthy && result.allocations.every(c => c.energy.uncertainty !== null), ties: [], complete };
   const firstUncertainty = first.energy.uncertainty;
-  const ties = ranked.filter(c => c !== first && (firstUncertainty === null || c.energy.uncertainty === null ||
-    c.energy.value! + c.energy.uncertainty! >= first.energy.value! - firstUncertainty)).map(c => c.id);
-  return { winner: first, certain: trustworthy && firstUncertainty !== null && ties.length === 0, ties };
+  // Unknown physical precision is not proof that different recorded values are tied.
+  const ties = ranked.filter(c => c !== first && (Math.abs(c.energy.value! - first.energy.value!) <= roundoff(first.energy.value!) ||
+    (firstUncertainty !== null && c.energy.uncertainty !== null &&
+      c.energy.value! + c.energy.uncertainty! >= first.energy.value! - firstUncertainty))).map(c => c.id);
+  return { winner: first, certain: trustworthy && ranked.every(c => c.energy.uncertainty !== null) && ties.length === 0, ties, complete };
 }
 export function aggregate(bins: { range: Range; result: Balance }[], target: Range): Balance {
   range(target);

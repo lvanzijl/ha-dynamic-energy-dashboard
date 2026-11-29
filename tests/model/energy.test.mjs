@@ -26,8 +26,17 @@ test("T07 T18 parent-exclusive and children form disjoint stack",()=>{
 test("T10 T28 unknown root does not become zero or a certified winner",()=>{
   const r=balance(inputs(5),[c("known",1),{id:"unknown",energy:missing("unavailable")}]);
   assert.equal(r.unallocated.value,null);assert.equal(r.unresolved.value,4);assert.equal(largest(r).certain,false);
+  assert.equal(largest(r).winner,null);assert.equal(largest(r).complete,false);
   const sourceMissing=balance({...inputs(5),solar:missing("unavailable")},[]);
   assert.equal(sourceMissing.household.value,null);
+});
+test("largest distinguishes a recorded leader, uncertainty and genuine ties",()=>{
+ const r=balance(inputs(5),[{id:"a",energy:m(2,["freshness_unverified"])},{id:"b",energy:m(1)}]);
+ assert.equal(largest(r).winner.id,"a");assert.equal(largest(r).complete,true);
+ assert.equal(largest(r).certain,false);assert.deepEqual(largest(r).ties,[]);
+ const tied=balance(inputs(5),[c("a",2),c("b",2)]);
+ assert.deepEqual(largest(tied).ties,["b"]);assert.equal(largest(tied).certain,false);
+ assert.equal(largest(balance(inputs(1),[c("a",2)])).winner,null);
 });
 test("T10 unknown child preserves known root residual but exposes unresolved attribution",()=>{
  const r=balance(inputs(8),[c("p",5),{id:"kid",parentId:"p",energy:missing("unavailable")}]);

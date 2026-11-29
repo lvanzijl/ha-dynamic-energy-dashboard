@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { historical, intervals, live, loadRolling, snapshotIds, sourceParts } from "../../frontend/src/data/pipeline.ts";
+import { historical, intervals, live, loadRolling, loadLatestRolling, snapshotIds, sourceParts } from "../../frontend/src/data/pipeline.ts";
 
 const sources={gridImportEnergy:"sensor.gi",gridExportEnergy:"sensor.ge",solarEnergy:"sensor.pv",gridPower:"sensor.grid_power",solarPower:"sensor.pv_power",batteries:[]};
 const binding={start:0,end:null,baselineAt:0,energyEntity:"sensor.load",energyRegistryId:"rload",powerEntity:"sensor.load_power"};
@@ -71,5 +71,55 @@ test("rolling loader batches bounded boundaries and keeps held-tail estimates ex
  const estimate=await loadRolling(data,snapshot,states,at,"Europe/Amsterdam",{endpointPolicy:"estimate"});
  assert.ok(estimate.result.household.value>0);assert.ok(estimate.result.issues.includes("held_ha_state_endpoint"));
  assert.equal(estimate.largest.certain,false);assert.equal(histories,4);
+});
+
+const latestAt=7_320_000;
+function rollingRows(end=7_200_000){
+ return Object.fromEntries(["sensor.gi","sensor.ge","sensor.pv","sensor.load"].map(id=>[id,
+ Array.from({length:end/300000},(_,i)=>({start:i*300000,end:(i+1)*300000,change:id==="sensor.gi"?0.2:id==="sensor.load"?0.1:0}))]));
+}
+function statsOnly(data){
+ return {async statistics(ids,span,period){assert.equal(period,"5minute");assert.ok(span.end-span.start<=7200000);return data;},
+ counters(){throw new Error("Completed intervals must not invent raw counter endpoints");}};
+}
+test("latest rolling uses exactly twelve measured bins and explicit shared data-through time",async()=>{
+ const data=rollingRows();data["sensor.pv"].pop();
+ const r=await loadLatestRolling(statsOnly(data),snapshot,latestAt,"Europe/Amsterdam");
+ assert.equal(r.dataThrough,6900000);assert.equal(r.lagMs,420000);
+ assert.equal(r.range.end-r.range.start,3600000);assert.equal(r.range.start,3300000);
+ assert.ok(Math.abs(r.result.household.value-2.4)<1e-12);assert.equal(r.largest.winner.id,"load");
+ assert.equal(r.largest.complete,true);assert.equal(r.largest.certain,false);assert.equal(r.reason,null);
+ assert.equal(r.endpointPolicy,"completed_statistics");
+});
+test("rolling gap, missing metadata and stale endpoints are unavailable, never a fallback winner",async()=>{
+ const gap=rollingRows();gap["sensor.gi"].splice(20,1);
+ const g=await loadLatestRolling(statsOnly(gap),snapshot,latestAt,"Europe/Amsterdam");
+ assert.equal(g.result.household.value,null);assert.equal(g.largest.winner,null);
+ const absent=rollingRows();delete absent["sensor.load"];
+ const a=await loadLatestRolling(statsOnly(absent),snapshot,latestAt,"Europe/Amsterdam");
+ assert.equal(a.reason,"missing_rolling_statistics");assert.equal(a.dataThrough,null);assert.equal(a.largest.complete,false);
+ const stale=await loadLatestRolling(statsOnly(rollingRows(6300000)),snapshot,latestAt,"Europe/Amsterdam");
+ assert.equal(stale.reason,"stale_rolling_statistics");assert.equal(stale.result.household.value,null);
+ await assert.rejects(loadLatestRolling(statsOnly({}),snapshot,NaN,"Europe/Amsterdam"),/Invalid/);
+});
+test("observer outages and new partial meter bindings prevent a rolling winner",async()=>{
+ const offline={...snapshot,quality:{...quality,rload:{intervals:[{start:0,end:10000000,status:"unavailable"}]}}};
+ const o=await loadLatestRolling(statsOnly(rollingRows()),offline,latestAt,"Europe/Amsterdam");
+ assert.equal(o.result.allocations[0].energy.value,null);assert.equal(o.largest.winner,null);
+ const young={...snapshot,consumers:[{...snapshot.consumers[0],bindings:[{...binding,start:7000000,baselineAt:7000000}]}]};
+ const y=await loadLatestRolling(statsOnly(rollingRows()),young,latestAt,"Europe/Amsterdam");
+ assert.equal(y.largest.winner,null);assert.equal(y.largest.complete,false);
+});
+test("recorded rolling leader remains provisional when old availability cannot be verified",async()=>{
+ const old={...snapshot,quality:{},observedFrom:8000000,freshness:"not_independently_verified"};
+ const r=await loadLatestRolling(statsOnly(rollingRows()),old,latestAt,"Europe/Amsterdam");
+ assert.equal(r.largest.winner.id,"load");assert.equal(r.largest.complete,true);assert.equal(r.largest.certain,false);
+ assert.ok(r.result.issues.includes("historically_unobserved"));assert.ok(r.result.issues.includes("freshness_unverified"));
+});
+test("retired source does not incorrectly force the rolling endpoint back to its replacement time",async()=>{
+ const history=[{start:0,end:5400000,sources,refs:{}},{start:5400000,end:null,sources:{...sources,gridImportEnergy:"sensor.new_gi"},refs:{}}];
+ const data=rollingRows();data["sensor.new_gi"]=data["sensor.gi"].filter(r=>r.start>=5400000);data["sensor.gi"]=data["sensor.gi"].filter(r=>r.end<=5400000);
+ const r=await loadLatestRolling(statsOnly(data),{...snapshot,sourceHistory:history},latestAt,"Europe/Amsterdam");
+ assert.equal(r.dataThrough,7200000);assert.ok(Math.abs(r.result.household.value-2.4)<1e-12);
 });
 
