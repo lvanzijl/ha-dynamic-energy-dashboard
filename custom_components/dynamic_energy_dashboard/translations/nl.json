@@ -1,0 +1,116 @@
+{
+  "title": "Dynamisch energieoverzicht",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Meetbronnen kiezen",
+        "description": "Kies meters binnen dezelfde fysieke netaansluiting. Batterijvermogen is positief bij laden. Een lege batterijlijst betekent dat geen batterijen in deze balans worden opgenomen.",
+        "data": {
+          "gridImportEnergy": "Netimport — cumulatieve energie",
+          "gridExportEnergy": "Netexport — cumulatieve energie",
+          "solarEnergy": "Zonneproductie — cumulatieve of dagteller",
+          "gridPower": "Netvermogen — positief bij import",
+          "solarPower": "Zonnevermogen",
+          "batteries": "Batterijen",
+          "consumerLabel": "Label voor verbruikers"
+        }
+      }
+    },
+    "error": {
+      "invalid_sources": "Controleer eenheden, sensor-klassen, unieke bronnen, de batterijcombinaties en het gekozen label."
+    },
+    "abort": {
+      "already_configured": "Dit energieoverzicht is al geconfigureerd."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "menu_options": {
+          "sources": "Meetbronnen wijzigen",
+          "consumer": "Verbruiker beheren",
+          "register": "Verbruiker handmatig registreren"
+        }
+      },
+      "sources": {
+        "title": "Meetbronnen wijzigen",
+        "data": {
+          "gridImportEnergy": "Netimport — cumulatieve energie",
+          "gridExportEnergy": "Netexport — cumulatieve energie",
+          "solarEnergy": "Zonneproductie — cumulatieve of dagteller",
+          "gridPower": "Netvermogen — positief bij import",
+          "solarPower": "Zonnevermogen",
+          "batteries": "Batterijen",
+          "consumerLabel": "Label voor verbruikers"
+        }
+      },
+      "consumer": {
+        "title": "Verbruiker kiezen",
+        "data": {
+          "consumerId": "Verbruiker",
+          "operation": "Bewerking"
+        }
+      },
+      "register": {
+        "title": "Verbruiker registreren",
+        "data": {
+          "energyEntity": "Energiesensor",
+          "powerEntity": "Vermogenssensor (optioneel)",
+          "name": "Naam",
+          "scopeKey": "Afzonderlijk meetkanaal (optioneel)",
+          "scopeEvidence": "Onderbouwing van het afzonderlijke meetkanaal",
+          "newConsumer": "Nieuwe fysieke verbruiker op een eerder gebruikte meter"
+        }
+      },
+      "edit": {
+        "title": "{consumer}",
+        "description": "Wijzigingen gelden voor de centrale registratie. De bronmetingen in Recorder worden niet gewijzigd.",
+        "data": {
+          "gridImportEnergy": "Netimport — cumulatieve energie",
+          "gridExportEnergy": "Netexport — cumulatieve energie",
+          "solarEnergy": "Zonneproductie — cumulatieve of dagteller",
+          "gridPower": "Netvermogen — positief bij import",
+          "solarPower": "Zonnevermogen",
+          "batteries": "Batterijen",
+          "consumerLabel": "Label voor verbruikers",
+          "consumerId": "Verbruiker",
+          "operation": "Bewerking",
+          "energyEntity": "Energiesensor",
+          "powerEntity": "Vermogenssensor (optioneel)",
+          "name": "Naam",
+          "icon": "Pictogram",
+          "color": "Kleur",
+          "category": "Categorie",
+          "area": "Ruimte",
+          "parentId": "Bovenliggende verbruiker",
+          "start": "Begin meting — ISO 8601 met tijdzone",
+          "evidence": "Onderbouwing van de meetperiode",
+          "confirm": "Uitschakelen bevestigen",
+          "scopeKey": "Afzonderlijk meetkanaal (optioneel)",
+          "scopeEvidence": "Onderbouwing van het afzonderlijke meetkanaal"
+        }
+      }
+    },
+    "error": {
+      "invalid_sources": "Controleer bronmeters, eenheden, batterijcombinaties en label.",
+      "invalid_metadata": "De wijziging is ongeldig of de registratie is intussen veranderd. Controleer de selectie en probeer opnieuw."
+    },
+    "abort": {
+      "no_consumers": "Er zijn nog geen geregistreerde verbruikers.",
+      "consumer_missing": "Deze verbruiker bestaat niet meer.",
+      "invalid_operation": "Deze bewerking wordt niet ondersteund."
+    }
+  },
+  "selector": {
+    "operation": {
+      "options": {
+        "update": "Naam, kleur en indeling",
+        "power": "Vermogenssensor koppelen",
+        "baseline": "Eerder meetbegin onderbouwen",
+        "replace": "Energiemeter vervangen",
+        "disable": "Uitschakelen in dit overzicht",
+        "enable": "Opnieuw inschakelen"
+      }
+    }
+  }
+}

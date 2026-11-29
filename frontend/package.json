@@ -1,0 +1,11 @@
+{
+  "name": "dynamic-energy-dashboard-model",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node --test ../tests/model/*.test.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": { "typescript": "7.0.2" }
+}

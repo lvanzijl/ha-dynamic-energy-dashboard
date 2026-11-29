@@ -1,0 +1,116 @@
+{
+  "title": "Dynamic energy overview",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Choose energy sources",
+        "description": "Select meters behind the same physical AC connection. Battery power is positive when charging. An empty battery list explicitly excludes storage from this balance.",
+        "data": {
+          "gridImportEnergy": "Grid import — cumulative energy",
+          "gridExportEnergy": "Grid export — cumulative energy",
+          "solarEnergy": "Solar production — cumulative or daily counter",
+          "gridPower": "Grid power — positive on import",
+          "solarPower": "Solar power",
+          "batteries": "Batteries",
+          "consumerLabel": "Consumer label"
+        }
+      }
+    },
+    "error": {
+      "invalid_sources": "Check units, sensor classes, unique sources, battery mappings and the selected label."
+    },
+    "abort": {
+      "already_configured": "This energy overview is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "menu_options": {
+          "sources": "Change energy sources",
+          "consumer": "Manage a consumer",
+          "register": "Register a consumer manually"
+        }
+      },
+      "sources": {
+        "title": "Change energy sources",
+        "data": {
+          "gridImportEnergy": "Grid import — cumulative energy",
+          "gridExportEnergy": "Grid export — cumulative energy",
+          "solarEnergy": "Solar production — cumulative or daily counter",
+          "gridPower": "Grid power — positive on import",
+          "solarPower": "Solar power",
+          "batteries": "Batteries",
+          "consumerLabel": "Consumer label"
+        }
+      },
+      "consumer": {
+        "title": "Choose a consumer",
+        "data": {
+          "consumerId": "Consumer",
+          "operation": "Operation"
+        }
+      },
+      "register": {
+        "title": "Register a consumer",
+        "data": {
+          "energyEntity": "Energy sensor",
+          "powerEntity": "Power sensor (optional)",
+          "name": "Name",
+          "scopeKey": "Independent meter channel (optional)",
+          "scopeEvidence": "Evidence for the independent channel",
+          "newConsumer": "New physical load on a previously used meter"
+        }
+      },
+      "edit": {
+        "title": "{consumer}",
+        "description": "Changes affect the central registry. Source readings in Recorder are not modified.",
+        "data": {
+          "gridImportEnergy": "Grid import — cumulative energy",
+          "gridExportEnergy": "Grid export — cumulative energy",
+          "solarEnergy": "Solar production — cumulative or daily counter",
+          "gridPower": "Grid power — positive on import",
+          "solarPower": "Solar power",
+          "batteries": "Batteries",
+          "consumerLabel": "Consumer label",
+          "consumerId": "Consumer",
+          "operation": "Operation",
+          "energyEntity": "Energy sensor",
+          "powerEntity": "Power sensor (optional)",
+          "name": "Name",
+          "icon": "Icon",
+          "color": "Color",
+          "category": "Category",
+          "area": "Area",
+          "parentId": "Parent consumer",
+          "start": "Measurement start — ISO 8601 with timezone",
+          "evidence": "Evidence for the measurement period",
+          "confirm": "Confirm disabling",
+          "scopeKey": "Independent meter channel (optional)",
+          "scopeEvidence": "Evidence for the independent channel"
+        }
+      }
+    },
+    "error": {
+      "invalid_sources": "Check source meters, units, battery mappings and label.",
+      "invalid_metadata": "The change is invalid or the registry has changed. Review your selection and retry."
+    },
+    "abort": {
+      "no_consumers": "No consumers are registered yet.",
+      "consumer_missing": "This consumer no longer exists.",
+      "invalid_operation": "This operation is not supported."
+    }
+  },
+  "selector": {
+    "operation": {
+      "options": {
+        "update": "Name, color and hierarchy",
+        "power": "Associate a power sensor",
+        "baseline": "Establish an earlier measurement baseline",
+        "replace": "Replace the energy meter",
+        "disable": "Disable in this overview",
+        "enable": "Enable again"
+      }
+    }
+  }
+}

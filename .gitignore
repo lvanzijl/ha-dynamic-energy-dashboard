@@ -1,0 +1,11 @@
+frontend/node_modules/
+**/__pycache__/
+.test-output/
+.pytest_cache/
+.pytest-work/
+.venv/
+.venv-ha/
+.tools/
+build/
+dist/
+
