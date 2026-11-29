@@ -7,7 +7,7 @@ import { chartSeries, consumerLegend } from './series.ts';
 import { currentVehicle, type VehicleAttribution } from './data/vehicles.ts';
 
 export interface ViewData {
-  snapshot: Snapshot; history: DashboardHistory; day: DashboardHistory | null;
+  snapshot: Snapshot; history: DashboardHistory;
   previous: DashboardHistory | null; rolling: Awaited<ReturnType<typeof loadLatestRolling>> | null; zone: string;
   vehicles?: VehicleAttribution[];
 }
@@ -31,17 +31,21 @@ export function summaries(v:ViewData):string {
   const comparable=v.history.numericalComplete&&v.previous?.numericalComplete;
   const old=comparable?v.previous!:null;
   const card=(name:string,ic:string,t:string,value:string,detail:string,extra='')=>`<section class="panel summary" style="--tone:${t}"><h2>${icon(ic)}${name}</h2><div class="value">${value}</div>${extra}<div class="detail">${detail}</div></section>`;
-  const r=v.rolling, winner=r?.largest.winner,consumer=winner?v.snapshot.consumers.find(c=>c.id===winner.id):null;
-  const rollingTime=r?.dataThrough?`${clock(r.range.start,v.zone)}–${clock(r.range.end,v.zone)} · ${Math.max(0,Math.round((r.requestedAt-r.range.end)/60_000))} min achterstand`:'';
   return card('Huishoudelijk verbruik','mdi:home-lightning-bolt',tone.home,energy(b?.household),subtitle,old?compare(b?.household,old.result.totals.household):'')+
     card('Zonneproductie','mdi:solar-power',tone.solar,energy(f?.solar),subtitle,old?compare(f?.solar,old.flows.solar):'')+
     card('Netbalans','mdi:transmission-tower',tone.grid,energy(f?netGrid(f):null),f?`Afname ${num(f.gridImport.value)} · terug ${num(f.gridExport.value)} kWh`:'Onvolledige meetgegevens',old&&f?compare(netGrid(f),netGrid(old.flows)):'')+
     card('Thuisbatterijen','mdi:battery-charging',tone.battery,energy(f?netBattery(f):null),f?`Laden ${num(f.batteryCharge.value)} · ontladen ${num(f.batteryDischarge.value)} kWh`:'Onvolledige meetgegevens')+
-    card('EV laden','mdi:ev-station','#38BDF8',energy(categoryEnergy(v.snapshot,b,'ev')),subtitle,old?compare(categoryEnergy(v.snapshot,b,'ev'),categoryEnergy(v.snapshot,old.result.totals,'ev')):'')+
-    card('Grootste · laatste 60 min',consumer?.icon??'mdi:clock-outline',consumer?color(consumer.color):'#aebacb',winner?energy(winner.energy):'—',
-      winner?`${pct(winner.share)} van huishouden${r?.largest.ties.length?' · gedeelde plaats':!r?.largest.certain?' · voorlopig':''}<br><span class="subtle">${esc(rollingTime)}</span>`:
-      r?.largest.complete?'Geen positief gemeten verbruik':'Onvoldoende meetgegevens',
-      `<div class="leader-name" title="${esc(consumer?.name??'')}">${esc(consumer?.name??'Meetvenster onvolledig')}</div>`);
+    card('EV laden','mdi:ev-station','#38BDF8',energy(categoryEnergy(v.snapshot,b,'ev')),subtitle,old?compare(categoryEnergy(v.snapshot,b,'ev'),categoryEnergy(v.snapshot,old.result.totals,'ev')):'');
+}
+export function rollingView(v:ViewData):string {
+  const r=v.rolling,winner=r?.largest.winner,c=winner?v.snapshot.consumers.find(c=>c.id===winner.id):null;
+  const window=r?.dataThrough?`Van ${date(r.range.start,v.zone,true)} tot ${date(r.range.end,v.zone,true)}`:'Geen volledig meetvenster beschikbaar';
+  const lag=r?.dataThrough?`${Math.max(0,Math.round((r.requestedAt-r.range.end)/60000))} min achterstand`:'';
+  const detail=winner?`${pct(winner.share)} van het huishouden in dit meetvenster${r?.largest.ties.length?' · gedeelde plaats':!r?.largest.certain?' · voorlopig':''}`:r?.largest.complete?'Geen positief gemeten verbruik':'Onvoldoende meetgegevens';
+  return `<header class="scope-head"><div><h2 id="rolling-heading">Laatste 60 minuten</h2><p class="scope-context">${esc(window)}</p></div><span class="muted">${esc(lag)}</span></header><section class="panel rolling-card" style="--tone:${c?color(c.color):'#aebacb'}"><div><h3>${icon(c?.icon??'mdi:clock-outline')}Grootste gemeten verbruiker</h3><div class="leader-name">${esc(c?.name??'Meetvenster onvolledig')}</div></div><div class="value">${winner?energy(winner.energy):'—'}</div><p class="detail">${esc(detail)}</p></section>`;
+}
+export function currentView():string {
+  return `<section id="current-scope" class="scope-section" data-time-scope="live" aria-labelledby="live-heading" hidden><header class="scope-head"><div><h2 id="live-heading">Nu · live</h2><p class="scope-context" id="live-clock"></p></div></header><div class="live-layout"><section class="panel flow-panel"><div class="panel-head"><div><h3>Energiestromen</h3><p>Actueel vermogen · AC-meetgrens</p></div>${icon('mdi:lightning-bolt')}</div><div id="live-flow"></div></section><div class="equipment" id="equipment"></div></div></section>`;
 }
 export function historicalView(v:ViewData):string {
   const h=v.history,b=visibleBalance(h),parts=b?stackParts(b):null;
@@ -51,20 +55,17 @@ export function historicalView(v:ViewData):string {
   const legend=consumerLegend(h,v.snapshot.consumers).map(c=>
     `<button data-consumer="${esc(c.id)}" aria-pressed="true" title="${esc(c.label)}${c.state?` · ${esc(c.state)}`:''}"><i aria-hidden="true" class="swatch" style="--tone:${c.color}"></i>${esc(c.label)}${c.state?`<small>(${esc(c.state)})</small>`:''}</button>`).join('');
   const stacks=h.result.bins.map(bin=>stackParts(bin.result));
-  return `<div class="primary"><section class="panel chart-panel"><div class="panel-head"><div><h2>Verbruik door de tijd</h2><p>${h.resolution==='15minute'?'15 minuten':h.resolution==='hour'?'Uurintervallen':'Dagintervallen'} · kWh per interval</p></div>
+  return `<section class="panel chart-panel"><div class="panel-head"><div><h2>Verbruik door de tijd</h2><p>${h.resolution==='15minute'?'15 minuten':h.resolution==='hour'?'Uurintervallen':'Dagintervallen'} · kWh per interval</p></div>
     <div class="controls" aria-label="Grafiekweergave"><button data-chart="bar" aria-pressed="true">Balken</button><button data-chart="area" aria-pressed="false">Vlakken</button><button data-chart="in" aria-label="Inzoomen">${icon('mdi:magnify-plus-outline')}</button><button data-chart="out" aria-label="Uitzoomen">${icon('mdi:magnify-minus-outline')}</button><button data-chart="reset" aria-label="Zoom herstellen">${icon('mdi:fit-to-screen-outline')}</button></div></div>
     <div class="chart-wrap"><canvas tabindex="0" role="img" aria-label="Gestapeld energieverbruik. Gebruik de pijltjestoetsen voor meetintervallen en Escape om details te sluiten."></canvas><div class="tooltip" hidden></div></div>
     <div class="legend" aria-label="Energiereeksen"><button data-chart="total" aria-pressed="true" title="${chartSeries.__total.description}">${seriesSwatch('__total')}${chartSeries.__total.label}</button>${legend}${stacks.some(parts=>parts?.some(p=>p.id==='__unallocated'&&p.value>0))?seriesLabel('__unallocated'):''}<span data-hidden-label hidden class="muted" title="${chartSeries.__hidden.description}">${seriesSwatch('__hidden')} ${chartSeries.__hidden.label}</span>${stacks.some(parts=>parts?.some(p=>p.id==='__unresolved'&&p.value>0))?seriesLabel('__unresolved'):''}</div>
     ${stacks.some(parts=>parts===null)?`<div class="chart-warning" role="note" title="${chartSeries.__incomplete.description}">${seriesSwatch('__incomplete')}${chartSeries.__incomplete.label} · rode markering, geen verbruik</div>`:''}
     <div class="chart-status">${esc(coverage)} · bijgewerkt t/m ${esc(date(h.range.end,v.zone,true))}</div></section>
-    <section class="panel flow-panel"><div class="panel-head"><div><h2>Energiestromen</h2><p>Live vermogen · AC-meetgrens</p></div>${icon('mdi:lightning-bolt')}</div><div id="live-flow"></div></section></div>
     <div class="analysis"><section class="panel"><div class="panel-head"><div><h2>Energiebalans</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'}</p></div></div><div class="balance-list">${sourceRows(f)}<div class="balance-line total"><span>Huishouden</span><span>${energy(b?.household)}</span></div></div>
     <details class="quality"><summary>Meetkwaliteit${issues.length?' · beperkt':''}</summary><p>${esc(issueText(issues)||'Geen geregistreerde onderbrekingen in deze periode.')}</p><p>Overig verbruik is het gemeten totaal min afzonderlijk gemeten verbruikers. Ontbreken verbruikersmetingen, dan blijft de verdeling onbekend. Een onderbreking wordt niet als nul verwerkt. Verbruik vóór plaatsing van een meter blijft onderdeel van overig verbruik.</p></details></section>
     <section class="panel"><div class="panel-head"><div><h2>Verdeling verbruik</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'}</p></div></div>${b&&parts&&b.unallocated.value!==null&&b.allocations.every(a=>a.energy.value!==null)?donut(v,b)+(issues.some(i=>['negative_unallocated','negative_household','children_exceed_parent'].includes(i))?'<p class="warning">Afwijkende intervallen · zie meetkwaliteit.</p>':''):empty('Verdeling onvolledig door ontbrekende of tegenstrijdige metingen.')}</section>
     <section class="panel rank-panel"><div class="panel-head"><div><h2>Gemeten verbruikers</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'} · aflopend verbruik</p></div><span class="muted">${v.snapshot.consumers.length} geregistreerd</span></div>${b?ranking(v,b):empty('Geen volledig meetbaar huishoudinterval.')}</section></div>
-    <div id="vehicle-analysis">${vehicleView(v)}</div>
-    <div class="equipment" id="equipment"></div>
-    <div class="footnote"><span>Vermogen in W / kW · energie in kWh · ${esc(v.zone)}</span><span>Laatste uur en livewaarden volgen hun eigen meetmoment.</span></div>`;
+    <div id="vehicle-analysis">${vehicleView(v)}</div>`;
 }
 export function vehicleView(v:ViewData):string {
   if(!v.vehicles?.length)return '';
@@ -97,17 +98,15 @@ export function liveView(v:ViewData,states:Record<string,HAState|undefined>,at:n
     <text x="180" y="180" text-anchor="middle" fill="#aebacb" font-size="10">Net: afname ${esc(power(s.gridImport))} · terug ${esc(power(s.gridExport))}</text><text x="180" y="198" text-anchor="middle" fill="#aebacb" font-size="10">Batterij: laden ${esc(power(s.batteryCharge))} · ontladen ${esc(power(s.batteryDischarge))}</text><text x="180" y="217" text-anchor="middle" fill="#aebacb" font-size="10">${esc(clock(at,v.zone))} · actuele sensorstanden</text></svg></div><div class="flow-consumers"><p class="muted">Binnen het huishouden</p>${top.map(a=>{const c=v.snapshot.consumers.find(c=>c.id===a.id);return list(c?.name??a.id,power(a.energy),color(c?.color??'#aebacb'));}).join('')}${other.length?list(`Overige gemeten (${other.length})`,power(sum(other.map(a=>a.energy))),'#536b7e'):''}${b.allocations.filter(a=>a.energy.value===null).map(a=>list(v.snapshot.consumers.find(c=>c.id===a.id)?.name??a.id,'Onbekend','#aebacb')).join('')}${list(chartSeries.__unallocated.label,power(b.unallocated),tone.unallocated)}${b.issues.some(i=>['negative_unallocated','negative_household','children_exceed_parent'].includes(i))?'<p class="warning">Meetbalans wijkt af.</p>':''}</div></div>`;
 }
 export function equipmentView(v:ViewData,states:Record<string,HAState|undefined>,at:number,equipment:Equipment):string {
-  const b=live(v.snapshot,states,at),f=liveSources(v.snapshot,states,at),d=v.day;
-  // Equipment daily totals use the entire day, independently of the global selector.
-  const df=d?.flows,ev=categoryEnergy(v.snapshot,b,'ev');
-  const card=(label:string,ic:string,t:string,value:string,detail:string,extra='')=>`<section class="panel" style="--tone:${t}"><div class="status-title">${icon(ic)}<h2>${label}</h2><span class="tag">Live</span></div><div class="equipment-value">${esc(value)}</div>${extra}<div class="equipment-details">${detail}</div></section>`;
+  const b=live(v.snapshot,states,at),f=liveSources(v.snapshot,states,at),ev=categoryEnergy(v.snapshot,b,'ev');
+  const card=(label:string,ic:string,t:string,value:string,detail:string,extra='')=>`<section class="panel" style="--tone:${t}"><div class="status-title">${icon(ic)}<h3>${label}</h3></div><div class="equipment-value">${esc(value)}</div>${extra}<div class="equipment-details">${detail}</div></section>`;
   const soc=equipment.soc.map((id,i)=>{const state=id?states[id]:undefined;const n=state&&state.state!==''&&state.attributes.unit_of_measurement==='%'&&Number.isFinite(Number(state.state))?Number(state.state):null;return `<span>Batterij ${i+1}: ${n!==null&&n>=0&&n<=100?num(n)+'%':'onbekend'}</span>`;}).join('');
   const translations:Record<string,string>={suspended:'Laden onderbroken',charging:'Aan het laden',error:'Foutmelding',fault:'Storing',invalid:'Ongeldige status',no_ev_connected:'Geen auto aangesloten'};
   const status=equipment.evStatus.map(id=>states[id]?.state).filter(s=>typeof s==='string'&&!['unknown','unavailable'].includes(s as string)).map(s=>translations[String(s)]??String(s));
   const noVehicle=equipment.evStatus.some(id=>states[id]?.state==='no_ev_connected');
   const vehicleNames=(v.vehicles??[]).map(data=>currentVehicle(data,at));
   const vehicleLabel=v.vehicles?.length&&!noVehicle?`<p class="vehicle-current">${icon('mdi:car')} Huidige sessie: ${esc(vehicleNames.filter(Boolean).join(' · ')||'Auto onbekend')}</p>`:'';
-  return card('Zonnepanelen','mdi:solar-power',tone.solar,power(f.solar),`<span>Vandaag ${energy(df?.solar)}</span><span>Eigen Enphase-meting</span>`)+
-    card('Thuisbatterijen','mdi:battery-charging',tone.battery,power(netBattery(f)),`<span>Vandaag laden ${energy(df?.batteryCharge)}</span><span>Ontladen ${energy(df?.batteryDischarge)}</span>`,`<div class="soc">${soc||'<span>Laadtoestand onbekend</span>'}</div>`)+
-    card('Peblar laadpaal','mdi:ev-station','#38BDF8',power(ev),`<span>Vandaag ${energy(d?categoryEnergy(v.snapshot,d.result.totals,'ev'):null)}</span><span>Onderdeel huishouden</span>`,vehicleLabel+(status.length?`<p class="muted">${esc(status.join(' · '))}</p>`:''));
+  return card('Zonnepanelen','mdi:solar-power',tone.solar,power(f.solar),'<span>Eigen Enphase-meting</span>')+
+    card('Thuisbatterijen','mdi:battery-charging',tone.battery,power(netBattery(f)),`<span>Laden ${esc(power(f.batteryCharge))}</span><span>Ontladen ${esc(power(f.batteryDischarge))}</span>`,`<div class="soc">${soc||'<span>Laadtoestand onbekend</span>'}</div>`)+
+    card('Peblar laadpaal','mdi:ev-station','#38BDF8',power(ev),'<span>Onderdeel huishouden</span>',vehicleLabel+(status.length?`<p class="muted">${esc(status.join(' · '))}</p>`:''));
 }

@@ -41,6 +41,12 @@ Wordt dezelfde stekker voor een andere fysieke verbruiker gebruikt, sluit dan ee
 
 Een labelgestuurde verbruiker stopt met toewijzen vanaf het verwijderen van het label of uitschakelen van de registratie. Oudere bindings-/kleurgegevens blijven bewaard. Handmatige registratie/vervanging wordt centraal beheerd en is niet afhankelijk van het label van een oude meter.
 
+## Tijdsblokken in het dashboard
+
+Historie toont vijf samenvattingen, de verbruiksgrafiek, energiebalans, verdeling, ranglijst en autoverbruik voor dezelfde geselecteerde periode. De kop vermeldt de kalenderdagen en exacte grenzen in de Home Assistant-tijdzone; bij meerdaagse perioden staat expliciet wanneer vandaag is inbegrepen.
+
+Nu · live toont uitsluitend actuele vermogens, batterijpercentages en laadstatus. Vaste dagtotalen staan niet tussen deze actuele waarden. Laatste 60 minuten heeft een eigen blok met de werkelijke begin- en eindtijd van het beschikbare statistiekvenster. Deze twee blokken volgen de historische periodekeuze niet.
+
 ## Berekeningen en kwaliteit
 
 Woningverbruik = netimport + zonneproductie + batterijontlading − netexport − batterijlading.

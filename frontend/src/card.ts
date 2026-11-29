@@ -4,10 +4,10 @@ import { loadLatestRolling, type HAState } from './data/pipeline.ts';
 import { customDays, period, previous, type Preset } from './data/periods.ts';
 import type { Range } from './data/model.ts';
 import { HistoryChart } from './chart.ts';
-import { summaries, historicalView, liveView, equipmentView, vehicleView, type ViewData, type Equipment } from './view.ts';
+import { summaries, historicalView, liveView, equipmentView, vehicleView, rollingView, currentView, type ViewData, type Equipment } from './view.ts';
 import { loadVehicleAttributions } from './data/vehicles.ts';
 import { styles } from './styles.ts';
-import { esc, date, icon } from './format.ts';
+import { esc, date, periodContext } from './format.ts';
 
 interface Hass extends Connection { states:Record<string,HAState|undefined>; config:{time_zone:string} }
 interface CardConfig { type:string; entry_id:string }
@@ -29,9 +29,9 @@ export class DynamicEnergyDashboard extends HTMLElement {
     document.addEventListener('visibilitychange',this.visibility);this.timer=setInterval(()=>{if(!document.hidden&&this.visible)void this.refresh();},60_000);if(this.currentHass)void this.refresh(true);}
   disconnectedCallback(){this.connected=false;++this.generation;clearInterval(this.timer);cancelAnimationFrame(this.frame);this.observer?.disconnect();this.chart?.destroy();document.removeEventListener('visibilitychange',this.visibility);}
   private visibility=()=>{if(!document.hidden&&this.visible)void this.refresh();};
-  private shell(){this.root.innerHTML=`<style>${styles}</style><main class="page"><header><div class="heading"><div><h1>Energieoverzicht</h1><p class="muted">Huishouden, opwek en opslag</p></div><nav class="periods" aria-label="Historische periode">${presets.map(([id,label])=>`<button data-period="${id}" aria-pressed="${id===this.selection}">${label}</button>`).join('')}</nav></div><form class="dates" hidden><label>Van<input type="date" name="first" required></label><label>Tot en met<input type="date" name="last" required></label><button type="submit">Toepassen</button><button type="button" data-cancel>Annuleren</button><span class="warning" id="date-error" role="alert"></span></form><p class="period-info" id="period-label"></p></header><div id="error" role="status"></div><div class="summaries" id="summaries"></div><div id="historical" style="display:grid;gap:16px"></div><span class="sr-only" id="announcement" aria-live="polite"></span></main>`;
+  private shell(){this.root.innerHTML=`<style>${styles}</style><main class="page"><header class="page-heading"><h1>Energieoverzicht</h1><p class="muted">Huishouden, opwek en opslag</p></header><section class="scope-section history-scope" data-time-scope="history" aria-labelledby="history-heading"><header class="scope-head"><div><h2 id="history-heading">Historie <span id="period-name">· Vandaag</span></h2><p class="scope-range" id="period-days"></p><p class="scope-context" id="period-label"></p></div><nav class="periods" aria-label="Historische periode">${presets.map(([id,label])=>`<button data-period="${id}" aria-pressed="${id===this.selection}">${label}</button>`).join('')}</nav></header><form class="dates" hidden><label>Van<input type="date" name="first" required></label><label>Tot en met<input type="date" name="last" required></label><button type="submit">Toepassen</button><button type="button" data-cancel>Annuleren</button><span class="warning" id="date-error" role="alert"></span></form><div id="error" role="status"></div><div class="summaries" id="summaries"></div><div id="historical" class="historical-content"></div></section>${currentView()}<section class="scope-section" data-time-scope="rolling" id="rolling-scope" aria-labelledby="rolling-heading" hidden><div id="rolling"></div></section><footer class="footnote" id="time-zone"></footer><span class="sr-only" id="announcement" aria-live="polite"></span></main>`;
     this.root.querySelector('form')!.addEventListener('submit',e=>this.submit(e));this.loading();}
-  private loading(){this.chart?.destroy();this.chart=undefined;this.root.querySelector('#summaries')!.innerHTML=Array.from({length:6},()=>`<div class="panel summary" aria-hidden="true"><div class="skeleton"></div><div class="skeleton big"></div><div class="skeleton"></div></div>`).join('');this.root.querySelector('#historical')!.innerHTML='<section class="panel"><div class="empty">Meetgegevens laden…</div></section>';this.root.querySelector('#announcement')!.textContent='Meetgegevens laden';}
+  private loading(){this.chart?.destroy();this.chart=undefined;this.root.querySelector('#summaries')!.innerHTML=Array.from({length:5},()=>`<div class="panel summary" aria-hidden="true"><div class="skeleton"></div><div class="skeleton big"></div><div class="skeleton"></div></div>`).join('');this.root.querySelector('#historical')!.innerHTML='<section class="panel"><div class="empty">Meetgegevens laden…</div></section>';this.root.querySelector('#announcement')!.textContent='Meetgegevens laden';}
   private handleClick(e:Event){const target=(e.target as HTMLElement).closest('button');if(!target)return;
     if(target.dataset.period){const choice=target.dataset.period as Preset|'custom';const form=this.root.querySelector('form')!;
       if(choice==='custom'){form.hidden=!form.hidden;if(!form.hidden){const inputs=form.querySelectorAll('input');const today=new Intl.DateTimeFormat('en-CA',{timeZone:this.zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(Date.now());
@@ -56,31 +56,31 @@ export class DynamicEnergyDashboard extends HTMLElement {
     if(this.busy&&!force)return;const generation=++this.generation;this.busy=true;
     const now=Date.now();let selected:Range;
     try {selected=closedRange(this.selection==='custom'?this.custom!:period(this.selection,now,this.zone),now);}catch(error){this.showError(error);this.busy=false;return;}
-    if(force||!this.view)this.loading();this.root.querySelector('#period-label')!.textContent=`${date(selected.start,this.zone,true)} — ${date(selected.end,this.zone,true)}`;
-    const before=previous(this.selection,selected,this.zone);let today:Range|null=null;
-    try{today=closedRange(period('today',now,this.zone),now);}catch{/* The first five minutes of a day have no closed interval. */}
+    if(force||!this.view)this.loading();const context=periodContext(this.selection,selected,this.zone,now);
+    this.root.querySelector('#period-name')!.textContent=`· ${context.name}`;this.root.querySelector('#period-days')!.textContent=context.days;this.root.querySelector('#period-label')!.textContent=context.bounds;
+    const before=previous(this.selection,selected,this.zone);
     try {
-      const snapshot=await this.currentHass.callWS<Snapshot>({type:'dynamic_energy_dashboard/snapshot',entry_id:this.config.entry_id,start:Math.min(selected.start,before?.start??selected.start,today?.start??now,now-4_200_000),end:now});
+      const snapshot=await this.currentHass.callWS<Snapshot>({type:'dynamic_energy_dashboard/snapshot',entry_id:this.config.entry_id,start:Math.min(selected.start,before?.start??selected.start,now-4_200_000),end:now});
       if(generation!==this.generation||!this.connected)return;
       const changed=this.view?.snapshot.revision!==snapshot.revision;if(changed){this.native.clear();this.auxLoaded=false;}
       const key=JSON.stringify([selected,snapshot.revision]);
       const shouldLoad=force||key!==this.lastKey||!this.view||!!this.view.history.result.missing.length;
-      const loadDay=force||changed||!this.view?.day||this.view.day.range.end!==today?.end;
       const res=resolutionFor(selected.end-selected.start);
-      const [history,day,rolling,prior]=await Promise.all([
+      const [history,rolling,prior]=await Promise.all([
         shouldLoad?loadDashboardHistory(this.native,snapshot,selected,res,this.zone):Promise.resolve(this.view!.history),
-        loadDay&&today?loadDashboardHistory(this.native,snapshot,today,'15minute',this.zone).catch(()=>null):Promise.resolve(this.view?.day??null),
         loadLatestRolling(this.native,snapshot,now,this.zone).catch(()=>null),
         shouldLoad&&before?loadDashboardHistory(this.native,snapshot,before,res,this.zone).catch(()=>null):Promise.resolve(this.view?.previous??null),
       ]);
       if(generation!==this.generation||!this.connected)return;
       const vehicles=await loadVehicleAttributions(this.currentHass,this.config.entry_id,this.native,snapshot,history,now,this.zone);
       if(generation!==this.generation||!this.connected)return;
-      this.view={snapshot,history,day,rolling,previous:prior,zone:this.zone,vehicles};this.lastKey=key;this.root.querySelector('#error')!.innerHTML='';
+      this.view={snapshot,history,rolling,previous:prior,zone:this.zone,vehicles};this.lastKey=key;this.root.querySelector('#error')!.innerHTML='';
       if(shouldLoad){this.chart?.destroy();this.root.querySelector('#historical')!.innerHTML=historicalView(this.view);
         this.chart=new HistoryChart(this.root.querySelector('canvas')!,this.root.querySelector('.tooltip')!,history,snapshot.consumers,this.zone,vehicles);}
       else {this.chart?.setVehicles(vehicles);const panel=this.root.querySelector('#vehicle-analysis');if(panel)panel.innerHTML=vehicleView(this.view);}
-      this.root.querySelector('#summaries')!.innerHTML=summaries(this.view);this.renderLive();this.root.querySelector('#announcement')!.textContent='Meetgegevens bijgewerkt';
+      this.root.querySelector('#summaries')!.innerHTML=summaries(this.view);this.root.querySelector('#rolling')!.innerHTML=rollingView(this.view);
+      this.root.querySelector<HTMLElement>('#current-scope')!.hidden=false;this.root.querySelector<HTMLElement>('#rolling-scope')!.hidden=false;
+      this.root.querySelector('#time-zone')!.textContent=`Historie: kWh · Actueel: W / kW · ${this.zone}`;this.renderLive();this.root.querySelector('#announcement')!.textContent='Meetgegevens bijgewerkt';
       if(!this.auxLoaded){this.auxLoaded=true;void this.discoverEquipment(snapshot);}
     }catch(error){if(generation===this.generation)this.showError(error);}finally{if(generation===this.generation)this.busy=false;}
   }
@@ -90,6 +90,7 @@ export class DynamicEnergyDashboard extends HTMLElement {
     if(!this.view)this.root.querySelector('#summaries')!.innerHTML='';}
   private queueLive(){if(!this.connected||document.hidden||!this.visible||this.frame)return;this.frame=requestAnimationFrame(()=>{this.frame=0;if(Date.now()-this.lastLive>1000)this.renderLive();});}
   private renderLive(){if(!this.view||!this.currentHass||!this.connected)return;const now=Date.now();this.lastLive=now;
+    this.root.querySelector('#live-clock')!.textContent=`Actuele sensorstanden · ${date(now,this.zone,true)}`;
     const flow=this.root.querySelector('#live-flow'),equipment=this.root.querySelector('#equipment');
     if(flow)flow.innerHTML=liveView(this.view,this.currentHass.states,now);if(equipment)equipment.innerHTML=equipmentView(this.view,this.currentHass.states,now,this.equipment);}
   private async discoverEquipment(snapshot:Snapshot){
