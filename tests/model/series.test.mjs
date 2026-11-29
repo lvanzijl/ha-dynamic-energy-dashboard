@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { chartSeries, consumerLegend, seriesStyle } from '../../frontend/src/series.ts';
 import { HistoryChart } from '../../frontend/src/chart.ts';
 import { historicalView } from '../../frontend/src/view.ts';
-import { balance, measure } from '../../frontend/src/data/model.ts';
+import { balance, measure, combineResults } from '../../frontend/src/data/model.ts';
 
 const consumers=[{id:'a',name:'Appliance',color:'#34D399',bindings:[]},{id:'b',name:'Second',color:'#F472B6',bindings:[]}];
 const flows={gridImport:measure(10),gridExport:measure(0),solar:measure(0),batteryCharge:measure(0),batteryDischarge:measure(0)};
 const range={start:0,end:900000};
 const result=balance(flows,[{id:'a',energy:measure(3)},{id:'b',energy:measure(0)}]);
-const history=results=>({range,resolution:'15minute',coverage:1,flows,knownFlows:flows,binFlows:results.map(()=>flows),result:{bins:results.map(result=>({range,result})),totals:results[0],knownSubtotal:results[0]}});
+const history=results=>({range:{start:0,end:results.length*900000},resolution:'15minute',coverage:1,flows,knownFlows:flows,binFlows:results.map(()=>flows),result:{requested:{start:0,end:results.length*900000},bins:results.map((result,i)=>({range:{start:i*900000,end:(i+1)*900000},result})),totals:combineResults(results),knownSubtotal:results[0]}});
 const view=h=>({history:h,snapshot:{consumers},zone:'UTC'});
 
 test('legend omits accepted partial-history suffix while preserving zero, unknown and unrenderable states',()=>{

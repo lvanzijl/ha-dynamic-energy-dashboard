@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { summaries, historicalView, equipmentView, rollingView, currentView } from '../../frontend/src/view.ts';
-import { balance, measure } from '../../frontend/src/data/model.ts';
+import { balance, measure, combineResults } from '../../frontend/src/data/model.ts';
 import { num, periodContext } from '../../frontend/src/format.ts';
 import {customDays,period} from '../../frontend/src/data/periods.ts';
 const consumer={id:'c',name:'<img src=x onerror=alert(1)>',color:'#38BDF8',icon:'mdi:power-plug',category:'ev',bindings:[]};
@@ -16,7 +16,7 @@ test('consumer metadata is escaped in chart, ranking and distribution; no execut
 });
 test('incomplete energy never becomes a zero donut or full-period total',()=>{
  const broken={...result,household:measure(null,['missing_interval']),unallocated:measure(null),issues:['missing_interval']};
- const h={...history,result:{...history.result,totals:broken,knownSubtotal:null,missing:[range]},coverage:0,numericalComplete:false};
+ const h={...history,result:{...history.result,bins:[{range,result:broken}],totals:broken,knownSubtotal:null,missing:[range]},coverage:0,numericalComplete:false};
  assert.ok(summaries({...v,history:h}).includes('Subtotaal'));
  assert.ok(historicalView({...v,history:h}).includes('Verdeling onvolledig'));
  assert.ok(!historicalView({...v,history:h}).includes('kWh totaal</text>'));
@@ -60,9 +60,33 @@ test('coherent period donut retains a visible warning for inconsistent subinterv
  assert.ok(html.includes('kWh totaal</text>'));assert.ok(html.includes('Afwijkende intervallen'));
 });
 test('a newly installed meter without usable selected subtotal is distinguished from a pre-install period',()=>{
- const r={...result,allocations:[]},h={...history,result:{...history.result,totals:r}};
+ const r={...result,allocations:[]},h={...history,result:{...history.result,bins:[{range,result:r}],totals:r}};
  const c={...consumer,bindings:[{start:range.start,end:null}]};
  assert.ok(historicalView({...v,history:h,snapshot:{...v.snapshot,consumers:[c]}}).includes('geen bruikbaar interval'));
  const later={...c,bindings:[{start:range.end+1,end:null}]};
  assert.ok(historicalView({...v,history:h,snapshot:{...v.snapshot,consumers:[later]}}).includes('buiten meetperiode'));
+});
+
+function interrupted(){
+ const mid=(range.start+range.end)/2;
+ const missing=balance(sources,[{id:'c',energy:measure(null,['unavailable'])}]);
+ const bins=[{range:{start:range.start,end:mid},result},{range:{start:mid,end:range.end},result:missing}];
+ const totals=combineResults(bins.map(b=>b.result));
+ return {...history,result:{...history.result,bins,totals,knownSubtotal:totals,complete:false},numericalComplete:false};
+}
+test('one consumer gap retains its known energy in ranking and a coherent unknown slice in distribution',()=>{
+ const html=historicalView({...v,history:interrupted()});
+ assert.ok(html.includes('class="donut-area"'),'usable distribution should remain visible');
+ const ranking=html.slice(html.indexOf('class="ranking"'));
+ assert.ok(ranking.includes('4 <small>kWh</small>'),'known consumer subtotal should remain visible');
+ assert.ok(ranking.includes('30 van 60 min'),'missing half must be qualified');
+ assert.ok(html.includes('Verdeling onbekend'));assert.ok(html.includes('20</text>'));
+});
+test('partial rolling leader is labelled as an incomplete comparison without a full-hour percentage',()=>{
+ const h=interrupted();
+ const rolling={requestedAt:range.end+120000,range,dataThrough:range.end,lagMs:120000,result:h.result.totals,history:h.result,largest:{winner:null,certain:false,ties:[],complete:false}};
+ const html=rollingView({...v,rolling});
+ assert.ok(html.includes('Hoogste gemeten verbruik'));assert.ok(html.includes('4 <small>kWh</small>'));
+ assert.ok(html.includes('30 van 60 min'));assert.ok(html.includes('Onvolledige vergelijking'));
+ assert.ok(!html.includes('% van het huishouden'));
 });

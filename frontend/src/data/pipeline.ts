@@ -94,11 +94,11 @@ export async function loadLatestRolling(data: NativeData, snapshot: Snapshot, at
   }
   const target = rollingHour(end);
   // Never search backwards past a hole or unavailable interval to manufacture a winner.
-  const result = reason ? evaluate(snapshot, target, () => missing(reason!)) :
-    historical(snapshot, target, intervals(target, "5minute", zone), rows).totals;
+  const history = reason ? null : historical(snapshot, target, intervals(target, "5minute", zone), rows);
+  const result = history ? history.totals : evaluate(snapshot, target, () => missing(reason!));
   return { requestedAt: at, range: target, dataThrough: reason ? null : end,
     lagMs: reason ? null : at - end, resolution: "5minute" as const, result,
-    largest: largest(result), reason, endpointPolicy: "completed_statistics" as const };
+    largest: largest(result), history, reason, endpointPolicy: "completed_statistics" as const };
 }
 function positive(reading: Measure): Measure {
   return reading.value !== null && reading.value < 0 ? missing("negative_consumer_or_source") : reading;

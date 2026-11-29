@@ -1,4 +1,4 @@
-import { combine, missing, roundoff, sum, type Balance, type Measure, type Range, type Sources } from './model.ts';
+import { combine, measure, missing, roundoff, sum, unique, type Balance, type Measure, type Range, type Sources } from './model.ts';
 import { NativeData, reading, type Snapshot } from './ha.ts';
 import { historical, intervals, snapshotIds, sourceParts, type HistoricalResult } from './pipeline.ts';
 import { type StatisticRow } from './energy.ts';
@@ -85,4 +85,42 @@ export function stackParts(result: Balance, hidden: Set<string> = new Set()): St
   if (result.unallocated.value !== null) parts.push({ id: '__unallocated', value: Math.max(0,result.unallocated.value), kind: 'unallocated' });
   if (result.unresolved.value !== null && result.unresolved.value > 0) parts.push({ id: '__unresolved', value: result.unresolved.value, kind: 'unresolved' });
   return Math.abs(parts.reduce((n,p) => n+p.value,0)-result.household.value) <= 1e-8*Math.max(1,result.household.value) ? parts : null;
+}
+
+/** Display subtotals reuse accepted chart partitions; the strict period balance stays unchanged. */
+export function measuredBreakdown(history: HistoricalResult) {
+  const ids=[...new Set(history.bins.flatMap(b=>b.result.allocations.map(a=>a.id)))];
+  const consumers=ids.map(id=>({id,energy:missing('no_usable_interval'),share:null as number|null,measuredMs:0,activeMs:0}));
+  const amounts=new Map<string,StackPart>();let coveredMs=0,unallocatedMs=0,invalid=false;
+  const totals:Measure[]=[],issues=[...history.totals.issues];
+  for(const bin of history.bins){
+    const duration=bin.range.end-bin.range.start,b=bin.result;
+    for(const a of b.allocations)consumers.find(c=>c.id===a.id)!.activeMs+=duration;
+    if(b.household.value===null)continue;
+    totals.push(b.household);coveredMs+=duration;
+    let parts=stackParts(b);
+    if(!parts){
+      issues.push('inconsistent_partition');
+      if(b.household.value<0){invalid=true;continue;}
+      // A conflicting interval cannot establish any consumer allocation or confirmed residual.
+      parts=[{id:'__unresolved',kind:'unresolved',value:b.household.value}];
+    }else{
+      if(b.unallocated.value!==null)unallocatedMs+=duration;
+      for(const a of b.allocations){
+        const c=consumers.find(c=>c.id===a.id)!;
+        if(a.energy.value===null)continue;
+        c.energy=c.measuredMs?sum([c.energy,a.energy]):a.energy;c.measuredMs+=duration;
+      }
+    }
+    for(const p of parts){const old=amounts.get(p.id);if(old)old.value+=p.value;else amounts.set(p.id,{...p});}
+  }
+  const total=totals.length?sum(totals):missing('no_usable_interval');
+  if(coveredMs<history.requested.end-history.requested.start)total.issues.push('partial_coverage');
+  for(const c of consumers){
+    if(c.measuredMs<c.activeMs)c.energy=measure(c.energy.value,[...c.energy.issues,'partial_coverage'],c.energy.uncertainty);
+    c.share=c.energy.value!==null&&total.value!==null&&total.value>0?c.energy.value/total.value*100:null;
+  }
+  const parts=total.value===null||invalid?null:[...amounts.values()];
+  return {total,parts,consumers,coveredMs,unallocatedMs,issues:unique(issues),
+    unallocated:unallocatedMs?measure(amounts.get('__unallocated')?.value??0):missing('unresolved_attribution')};
 }

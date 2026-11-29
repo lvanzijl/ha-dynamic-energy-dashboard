@@ -502,7 +502,7 @@ function statisticsEnergy(rows                , interval       , quality        
 Object.assign(exports,{normalize,qualityIssues,counterEnergy,statisticsEnergy});
 },
 "data/dashboard.ts":(exports,load)=>{
-const {combine,missing,roundoff,sum,} = load("data/model.ts");
+const {combine,measure,missing,roundoff,sum,unique,} = load("data/model.ts");
 const {NativeData,reading,} = load("data/ha.ts");
 const {historical,intervals,snapshotIds,sourceParts,} = load("data/pipeline.ts");
 const {} = load("data/energy.ts");
@@ -591,7 +591,45 @@ function stackParts(result         , hidden              = new Set())           
   return Math.abs(parts.reduce((n,p) => n+p.value,0)-result.household.value) <= 1e-8*Math.max(1,result.household.value) ? parts : null;
 }
 
-Object.assign(exports,{historicalSources,closedRange,resolutionFor,queryPlan,loadDashboardHistory,visibleBalance,categoryEnergy,netGrid,netBattery,stackParts});
+/** Display subtotals reuse accepted chart partitions; the strict period balance stays unchanged. */
+function measuredBreakdown(history                  ) {
+  const ids=[...new Set(history.bins.flatMap(b=>b.result.allocations.map(a=>a.id)))];
+  const consumers=ids.map(id=>({id,energy:missing('no_usable_interval'),share:null               ,measuredMs:0,activeMs:0}));
+  const amounts=new Map                  ();let coveredMs=0,unallocatedMs=0,invalid=false;
+  const totals          =[],issues=[...history.totals.issues];
+  for(const bin of history.bins){
+    const duration=bin.range.end-bin.range.start,b=bin.result;
+    for(const a of b.allocations)consumers.find(c=>c.id===a.id) .activeMs+=duration;
+    if(b.household.value===null)continue;
+    totals.push(b.household);coveredMs+=duration;
+    let parts=stackParts(b);
+    if(!parts){
+      issues.push('inconsistent_partition');
+      if(b.household.value<0){invalid=true;continue;}
+      // A conflicting interval cannot establish any consumer allocation or confirmed residual.
+      parts=[{id:'__unresolved',kind:'unresolved',value:b.household.value}];
+    }else{
+      if(b.unallocated.value!==null)unallocatedMs+=duration;
+      for(const a of b.allocations){
+        const c=consumers.find(c=>c.id===a.id) ;
+        if(a.energy.value===null)continue;
+        c.energy=c.measuredMs?sum([c.energy,a.energy]):a.energy;c.measuredMs+=duration;
+      }
+    }
+    for(const p of parts){const old=amounts.get(p.id);if(old)old.value+=p.value;else amounts.set(p.id,{...p});}
+  }
+  const total=totals.length?sum(totals):missing('no_usable_interval');
+  if(coveredMs<history.requested.end-history.requested.start)total.issues.push('partial_coverage');
+  for(const c of consumers){
+    if(c.measuredMs<c.activeMs)c.energy=measure(c.energy.value,[...c.energy.issues,'partial_coverage'],c.energy.uncertainty);
+    c.share=c.energy.value!==null&&total.value!==null&&total.value>0?c.energy.value/total.value*100:null;
+  }
+  const parts=total.value===null||invalid?null:[...amounts.values()];
+  return {total,parts,consumers,coveredMs,unallocatedMs,issues:unique(issues),
+    unallocated:unallocatedMs?measure(amounts.get('__unallocated')?.value??0):missing('unresolved_attribution')};
+}
+
+Object.assign(exports,{historicalSources,closedRange,resolutionFor,queryPlan,loadDashboardHistory,visibleBalance,categoryEnergy,netGrid,netBattery,stackParts,measuredBreakdown});
 },
 "data/pipeline.ts":(exports,load)=>{
 const {aggregate,balance,batteryDirections,combineResults,largest,missing,range,splitSigned,sum,} = load("data/model.ts");
@@ -690,11 +728,11 @@ async function loadLatestRolling(data            , snapshot          , at       
   }
   const target = rollingHour(end);
   // Never search backwards past a hole or unavailable interval to manufacture a winner.
-  const result = reason ? evaluate(snapshot, target, () => missing(reason )) :
-    historical(snapshot, target, intervals(target, "5minute", zone), rows).totals;
+  const history = reason ? null : historical(snapshot, target, intervals(target, "5minute", zone), rows);
+  const result = history ? history.totals : evaluate(snapshot, target, () => missing(reason ));
   return { requestedAt: at, range: target, dataThrough: reason ? null : end,
     lagMs: reason ? null : at - end, resolution: "5minute"         , result,
-    largest: largest(result), reason, endpointPolicy: "completed_statistics"          };
+    largest: largest(result), history, reason, endpointPolicy: "completed_statistics"          };
 }
 function positive(reading         )          {
   return reading.value !== null && reading.value < 0 ? missing("negative_consumer_or_source") : reading;
@@ -1016,7 +1054,7 @@ function consumerLegend(history                  , consumers            ) {
 Object.assign(exports,{chartSeries,seriesStyle,consumerLegend});
 },
 "view.ts":(exports,load)=>{
-const {categoryEnergy,netBattery,netGrid,stackParts,visibleBalance,} = load("data/dashboard.ts");
+const {categoryEnergy,netBattery,netGrid,stackParts,visibleBalance,measuredBreakdown,} = load("data/dashboard.ts");
 const {live,liveSources,} = load("data/pipeline.ts");
 const {rank,sum,} = load("data/model.ts");
                                              
@@ -1056,17 +1094,20 @@ function summaries(v         )        {
     card('EV laden','mdi:ev-station','#38BDF8',energy(categoryEnergy(v.snapshot,b,'ev')),subtitle,old?compare(categoryEnergy(v.snapshot,b,'ev'),categoryEnergy(v.snapshot,old.result.totals,'ev')):'');
 }
 function rollingView(v         )        {
-  const r=v.rolling,winner=r?.largest.winner,c=winner?v.snapshot.consumers.find(c=>c.id===winner.id):null;
+  const r=v.rolling,winner=r?.largest.winner;
+  const available=!winner&&!r?.largest.complete&&r?.history?measuredBreakdown(r.history).consumers.filter(c=>c.energy.value!==null&&c.energy.value>0).sort((a,b)=>b.energy.value -a.energy.value ||a.id.localeCompare(b.id))[0]:null;
+  const selected=winner??available,c=selected?v.snapshot.consumers.find(c=>c.id===selected.id):null;
   const window=r?.dataThrough?`Van ${date(r.range.start,v.zone,true)} tot ${date(r.range.end,v.zone,true)}`:'Geen volledig meetvenster beschikbaar';
   const lag=r?.dataThrough?`${Math.max(0,Math.round((r.requestedAt-r.range.end)/60000))} min achterstand`:'';
-  const detail=winner?`${pct(winner.share)} van het huishouden in dit meetvenster${r?.largest.ties.length?' · gedeelde plaats':!r?.largest.certain?' · voorlopig':''}`:r?.largest.complete?'Geen positief gemeten verbruik':'Onvoldoende meetgegevens';
-  return `<header class="scope-head"><div><h2 id="rolling-heading">Laatste 60 minuten</h2><p class="scope-context">${esc(window)}</p></div><span class="muted">${esc(lag)}</span></header><section class="panel rolling-card" style="--tone:${c?color(c.color):'#aebacb'}"><div><h3>${icon(c?.icon??'mdi:clock-outline')}Grootste gemeten verbruiker</h3><div class="leader-name">${esc(c?.name??'Meetvenster onvolledig')}</div></div><div class="value">${winner?energy(winner.energy):'—'}</div><p class="detail">${esc(detail)}</p></section>`;
+  const detail=winner?`${pct(winner.share)} van het huishouden in dit meetvenster${r?.largest.ties.length?' · gedeelde plaats':!r?.largest.certain?' · voorlopig':''}`:available?`Onvolledige vergelijking · ${measuredTime(available.measuredMs,r .range.end-r .range.start)} · een andere verbruiker kan hoger zijn`:r?.largest.complete?'Geen positief gemeten verbruik':r?.reason?'Geen recente energiestatistieken':'Onvoldoende meetgegevens';
+  return `<header class="scope-head"><div><h2 id="rolling-heading">Laatste 60 minuten</h2><p class="scope-context">${esc(window)}</p></div><span class="muted">${esc(lag)}</span></header><section class="panel rolling-card" style="--tone:${c?color(c.color):'#aebacb'}"><div><h3>${icon(c?.icon??'mdi:clock-outline')}${available?'Hoogste gemeten verbruik':'Grootste gemeten verbruiker'}</h3><div class="leader-name">${esc(c?.name??(r?.largest.complete?'Geen verbruik gemeten':'Meetvenster onvolledig'))}</div></div><div class="value">${selected?energy(selected.energy):'—'}</div><p class="detail">${esc(detail)}</p></section>`;
 }
+const measuredTime=(known       ,total       )=>total>3600000?`Meetdekking ${pct(known/total*100)}`:`Gemeten in ${num(known/60000)} van ${num(total/60000)} min`;
 function currentView()        {
   return `<section id="current-scope" class="scope-section" data-time-scope="live" aria-labelledby="live-heading" hidden><header class="scope-head"><div><h2 id="live-heading">Nu · live</h2><p class="scope-context" id="live-clock"></p></div></header><div class="live-layout"><section class="panel flow-panel"><div class="panel-head"><div><h3>Energiestromen</h3><p>Actueel vermogen · AC-meetgrens</p></div>${icon('mdi:lightning-bolt')}</div><div id="live-flow"></div></section><div class="equipment" id="equipment"></div></div></section>`;
 }
 function historicalView(v         )        {
-  const h=v.history,b=visibleBalance(h),parts=b?stackParts(b):null;
+  const h=v.history,b=visibleBalance(h),breakdown=measuredBreakdown(h.result);
   const coverage=h.coverage<1?`Subtotaal · ${pct(h.coverage*100)} van de tijd meetbaar`:'Alle huishoudintervallen aanwezig';
   const issues=h.result.totals.issues;
   const f=h.result.totals.household.value===null?h.knownFlows:h.flows;
@@ -1081,28 +1122,29 @@ function historicalView(v         )        {
     <div class="chart-status">${esc(coverage)} · bijgewerkt t/m ${esc(date(h.range.end,v.zone,true))}</div></section>
     <div class="analysis"><section class="panel"><div class="panel-head"><div><h2>Energiebalans</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'}</p></div></div><div class="balance-list">${sourceRows(f)}<div class="balance-line total"><span>Huishouden</span><span>${energy(b?.household)}</span></div></div>
     <details class="quality"><summary>Meetkwaliteit${issues.length?' · beperkt':''}</summary><p>${esc(issueText(issues)||'Geen geregistreerde onderbrekingen in deze periode.')}</p><p>Overig verbruik is het gemeten totaal min afzonderlijk gemeten verbruikers. Ontbreken verbruikersmetingen, dan blijft de verdeling onbekend. Een onderbreking wordt niet als nul verwerkt. Verbruik vóór plaatsing van een meter blijft onderdeel van overig verbruik.</p></details></section>
-    <section class="panel"><div class="panel-head"><div><h2>Verdeling verbruik</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'}</p></div></div>${b&&parts&&b.unallocated.value!==null&&b.allocations.every(a=>a.energy.value!==null)?donut(v,b)+(issues.some(i=>['negative_unallocated','negative_household','children_exceed_parent'].includes(i))?'<p class="warning">Afwijkende intervallen · zie meetkwaliteit.</p>':''):empty('Verdeling onvolledig door ontbrekende of tegenstrijdige metingen.')}</section>
-    <section class="panel rank-panel"><div class="panel-head"><div><h2>Gemeten verbruikers</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'} · aflopend verbruik</p></div><span class="muted">${v.snapshot.consumers.length} geregistreerd</span></div>${b?ranking(v,b):empty('Geen volledig meetbaar huishoudinterval.')}</section></div>
+    <section class="panel"><div class="panel-head"><div><h2>Verdeling verbruik</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'}</p></div></div>${breakdown.parts?donut(v,breakdown)+(breakdown.issues.some(i=>['negative_unallocated','negative_household','children_exceed_parent','inconsistent_partition'].includes(i))?'<p class="warning">Afwijkende intervallen · zie meetkwaliteit.</p>':''):empty('Verdeling onvolledig door ontbrekende of tegenstrijdige metingen.')}</section>
+    <section class="panel rank-panel"><div class="panel-head"><div><h2>Gemeten verbruikers</h2><p>${h.coverage<1?'Bekende intervallen':'Geselecteerde periode'} · aflopend gemeten verbruik</p></div><span class="muted">${v.snapshot.consumers.length} geregistreerd</span></div>${ranking(v,breakdown)}</section></div>
     <div id="vehicle-analysis">${vehicleView(v)}</div>`;
 }
 function vehicleView(v         )        {
   if(!v.vehicles?.length)return '';
   return v.vehicles.map(data=>`<section class="panel vehicle-panel"><div class="panel-head"><div><h2>EV-verbruik per auto</h2><p>${data.complete?'Geselecteerde periode':'Subtotaal · bekende EV-intervallen'} · toewijzing via laadpas</p></div><span class="muted">EV-totaal ${energy(data.total)}</span></div><div class="vehicle-breakdown">${data.profiles.map(p=>`<div><span>${icon('mdi:car')}${esc(p.name)}</span><strong>${energy(data.totals[p.id])}</strong></div>`).join('')}<div><span>${icon('mdi:car-question')}Auto onbekend</span><strong>${energy(data.unknown)}</strong></div></div>${!data.available?'<p class="warning">Autoherkenning niet beschikbaar.</p>':''}${data.unknown.value!==null&&data.unknown.value>0?'<p class="muted">Onbekende pas of niet eenduidig meetinterval.</p>':''}</section>`).join('');
 }
-function donut(v         ,b        )        {
-  const parts=stackParts(b) ;const total=b.household.value ;
-  const entries=parts.filter(p=>p.value>0).map(p=>({name:p.id==='__unallocated'?chartSeries.__unallocated.label:v.snapshot.consumers.find(c=>c.id===p.id)?.name??'Onbekend',
-    tone:p.id==='__unallocated'?tone.unallocated:color(v.snapshot.consumers.find(c=>c.id===p.id)?.color??'#aebacb'),value:p.value}));
-  let offset=0;const circles=entries.map(p=>{const size=total>0?p.value/total*100:0;const circle=`<circle cx="100" cy="100" r="72" fill="none" stroke="${p.tone}" stroke-width="24" pathLength="100" stroke-dasharray="${size} ${100-size}" stroke-dashoffset="${-offset}" transform="rotate(-90 100 100)"><title>${esc(p.name)}: ${num(p.value)} kWh · ${pct(size)}</title></circle>`;offset+=size;return circle;}).join('');
-  return `<div class="donut-area"><svg viewBox="0 0 200 200" role="img" aria-label="Verdeling totaal ${num(total)} kilowattuur"><circle cx="100" cy="100" r="72" fill="none" stroke="#303845" stroke-width="24"/>${circles}<text x="100" y="98" text-anchor="middle" fill="#edf2f7" font-size="23" font-weight="600">${num(total)}</text><text x="100" y="120" text-anchor="middle" fill="#aebacb" font-size="12">kWh totaal</text></svg><div class="distribution-list">${entries.map(p=>`<div><div class="name" title="${esc(p.name)}"><i class="swatch" style="--tone:${p.tone}"></i> ${esc(p.name)}</div><div class="amount">${num(p.value)} kWh · ${pct(total>0?p.value/total*100:null)}</div></div>`).join('')||'<p class="muted">Geen verbruik gemeten.</p>'}</div></div>`;
+function donut(v         ,b                                     )        {
+  const total=b.total.value ;
+  const entries=b.parts .filter(p=>p.value>0).map(p=>({name:p.id==='__unresolved'?chartSeries.__unresolved.label:p.id==='__unallocated'?chartSeries.__unallocated.label:v.snapshot.consumers.find(c=>c.id===p.id)?.name??'Onbekend',
+    tone:p.id==='__unresolved'?chartSeries.__unresolved.color:p.id==='__unallocated'?tone.unallocated:color(v.snapshot.consumers.find(c=>c.id===p.id)?.color??'#aebacb'),unknown:p.id==='__unresolved',value:p.value}));
+  let offset=0;const circles=entries.map(p=>{const size=total>0?p.value/total*100:0;const circle=`<circle cx="100" cy="100" r="72" fill="none" stroke="${p.unknown?'url(#distribution-unknown)':p.tone}" stroke-width="24" pathLength="100" stroke-dasharray="${size} ${100-size}" stroke-dashoffset="${-offset}" transform="rotate(-90 100 100)"><title>${esc(p.name)}: ${num(p.value)} kWh · ${pct(size)}</title></circle>`;offset+=size;return circle;}).join('');
+  return `<div class="donut-area"><svg viewBox="0 0 200 200" role="img" aria-label="Verdeling totaal ${num(total)} kilowattuur"><defs><pattern id="distribution-unknown" width="6" height="6" patternUnits="userSpaceOnUse"><rect width="6" height="6" fill="${chartSeries.__unresolved.color}"/><path d="M0 0L6 6" stroke="#5b4830" stroke-width="2"/></pattern></defs><circle cx="100" cy="100" r="72" fill="none" stroke="#303845" stroke-width="24"/>${circles}<text x="100" y="98" text-anchor="middle" fill="#edf2f7" font-size="23" font-weight="600">${num(total)}</text><text x="100" y="120" text-anchor="middle" fill="#aebacb" font-size="12">kWh totaal</text></svg><div class="distribution-list">${entries.map(p=>`<div><div class="name" title="${esc(p.name)}"><i class="swatch ${p.unknown?'hatch':''}" style="--tone:${p.tone}"></i> ${esc(p.name)}</div><div class="amount">${num(p.value)} kWh · ${pct(total>0?p.value/total*100:null)}</div></div>`).join('')||'<p class="muted">Geen verbruik gemeten.</p>'}</div></div>`;
 }
-function ranking(v         ,b        )        {
-  const known=rank(b), unknown=b.allocations.filter(a=>a.energy.value===null),largest=known[0]?.energy.value??0;
-  const items=[...known,...unknown].map(a=>{const c=v.snapshot.consumers.find(c=>c.id===a.id);const partial=a.energy.issues.includes('partial_measurement_period');
-    return `<div style="--tone:${color(c?.color??'#aebacb')}"><div class="rank-head">${icon(c?.icon??'mdi:power-plug')}<span class="name" title="${esc(c?.name??a.id)}">${esc(c?.name??a.id)}</span><span class="amount">${energy(a.energy)}</span></div><div class="rank-meta"><span>${a.energy.value===null?'Onvolledig':partial?'Vanaf meetstart':'Gemeten aandeel'}</span><span>${pct(a.share)}</span></div><div class="bar"><span style="width:${a.energy.value!==null&&largest>0?Math.min(100,Math.max(0,a.energy.value/largest*100)):0}%"></span></div></div>`;
+function ranking(v         ,b                                     )        {
+  const negatives=v.history.result.bins.flatMap(bin=>bin.result.unallocated.value!==null&&bin.result.unallocated.value<0?[bin.result.unallocated]:[]);
+  const ranked=[...b.consumers].sort((a,b)=>(b.energy.value??-Infinity)-(a.energy.value??-Infinity)||a.id.localeCompare(b.id)),largest=ranked[0]?.energy.value??0;
+  const items=ranked.map(a=>{const c=v.snapshot.consumers.find(c=>c.id===a.id);const partial=a.measuredMs<a.activeMs;
+    return `<div style="--tone:${color(c?.color??'#aebacb')}"><div class="rank-head">${icon(c?.icon??'mdi:power-plug')}<span class="name" title="${esc(c?.name??a.id)}">${esc(c?.name??a.id)}</span><span class="amount">${energy(a.energy)}</span></div><div class="rank-meta"><span>${a.energy.value===null?'Geen bruikbare metingen':partial?measuredTime(a.measuredMs,a.activeMs):a.activeMs<v.history.range.end-v.history.range.start?'Vanaf meetstart':'Gemeten aandeel'}</span><span>${pct(a.share)}</span></div><div class="bar"><span style="width:${a.energy.value!==null&&largest>0?Math.min(100,Math.max(0,a.energy.value/largest*100)):0}%"></span></div></div>`;
   }).join('');
-  const inactive=v.snapshot.consumers.filter(c=>!b.allocations.some(a=>a.id===c.id));
-  return `<div class="ranking">${items||'<p class="muted">Geen verbruikers gemeten in deze periode.</p>'}${inactive.map(c=>`<div class="muted">${esc(c.name)} · ${c.bindings.some(binding=>binding.start<v.history.range.end&&(binding.end===null||binding.end>v.history.range.start))?'geen bruikbaar interval':'buiten meetperiode'}</div>`).join('')}</div><div class="balance-line residual"><span><i class="swatch" style="--tone:${tone.unallocated}"></i> ${chartSeries.__unallocated.label}</span><span>${energy(b.unallocated)}</span></div>${b.unallocated.value!==null&&b.unallocated.value<0?'<p class="warning">Negatief restant: meetbalans controleren.</p>':''}`;
+  const inactive=v.snapshot.consumers.filter(c=>!b.consumers.some(a=>a.id===c.id));
+  return `<div class="ranking">${items||'<p class="muted">Geen verbruikers gemeten in deze periode.</p>'}${inactive.map(c=>`<div class="muted">${esc(c.name)} · ${c.bindings.some(binding=>binding.start<v.history.range.end&&(binding.end===null||binding.end>v.history.range.start))?'geen bruikbaar interval':'buiten meetperiode'}</div>`).join('')}</div><div class="balance-line residual"><span><i class="swatch" style="--tone:${tone.unallocated}"></i> ${chartSeries.__unallocated.label}${b.unallocatedMs<b.coveredMs?' · bekend subtotaal':''}</span><span>${energy(b.unallocated)}</span></div>${negatives.length?`<p class="warning">Negatief restant in meetintervallen: ${energy(sum(negatives))} · meetbalans controleren.</p>`:b.issues.includes('negative_unallocated')?'<p class="warning">Negatief restant: meetbalans controleren.</p>':''}`;
 }
 function liveView(v         ,states                                 ,at       )        {
   const b=live(v.snapshot,states,at),s=liveSources(v.snapshot,states,at);
