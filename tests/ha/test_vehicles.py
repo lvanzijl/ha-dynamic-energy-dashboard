@@ -10,7 +10,8 @@ from custom_components.dynamic_energy_dashboard.vehicles import PeblarSessions, 
 
 
 def session(number=1, start=100, end=None, token="synthetic-private-token"):
-    return NS(session_number=number, session_start_time=start, session_end_time=end, auth_token=token)
+    return NS(session_number=number, session_start_time=start, session_end_time=end, auth_token=token,
+              session_start_energy_mwh=10000000, session_end_energy_mwh=20000000 if end is not None else None)
 
 
 def history(*sessions, corrupted=False, flags=None):
@@ -55,6 +56,24 @@ def test_validation_retains_unknown_identity_and_corrupt_status():
     assert not validate_sessions(history(session(), corrupted=True), 400000)[0]["valid"]
 
 
+def test_session_counters_are_raw_milliwatt_hours_and_resets_invalidate_attribution():
+    item = session(end=200)
+    item.session_start_energy_mwh = 10000999
+    item.session_end_energy_mwh = 10400999
+    row = validate_sessions(history(item), 400000)[0]
+    assert row["startCounter"] == 10000999
+    assert row["endCounter"] == 10400999
+    item.session_end_energy_mwh = 1
+    assert not validate_sessions(history(item), 400000)[0]["valid"]
+    for value in (True, -1, float("nan"), 1.5, 9007199254740992):
+        item.session_start_energy_mwh = value
+        with pytest.raises(ValueError, match="counter"):
+            validate_sessions(history(item), 400000)
+    opened = session()
+    opened.session_end_energy_mwh = 20000000
+    assert validate_sessions(history(opened), 400000)[0]["endCounter"] is None
+
+
 def test_filtered_sessions_accept_clean_whole_charger_validation_without_guessing_flag_indices():
     # Actual firmware shape: 11 selected sessions, 43 lifetime validation flags.
     selected = [session(number, 100 + number) for number in range(32, 43)]
@@ -85,6 +104,9 @@ async def test_bounded_read_cache_and_no_card_identity_on_public_api(monkeypatch
     start = datetime(2025, 1, 1, tzinfo=UTC).timestamp() * 1000
     end = datetime(2025, 4, 1, tzinfo=UTC).timestamp() * 1000
     result = await reader.public(consumer, profiles, start, end)
+    assert result["counterUnit"] == "mWh"
+    assert result["sessions"][0]["startCounter"] == 10000000
+    assert result["sessions"][0]["endCounter"] is None
     assert result["sessions"][0]["vehicleId"] == identifier
     assert "synthetic-private-token" not in json.dumps(result)
     assert "_identity" not in json.dumps(result)

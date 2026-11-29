@@ -25,6 +25,34 @@ test('vehicle partition preserves EV and household energy; a changing-card bin i
  assert.equal(result.totals.household.value,6);assert.equal(result.totals.unallocated.value,3);
 });
 
+const metered={...data,counterUnit:'mWh',sessions:[
+ {number:1,start:0,end:150000,vehicleId:'private',valid:true,startCounter:10000000,endCounter:10400999},
+ {number:2,start:150006,end:null,vehicleId:'business',valid:true,startCounter:10400999,endCounter:null}]};
+const meteredRows={...rows,'sensor.ev':[{start:-300000,end:0,change:0,state:10},...rows['sensor.ev'].map((r,i)=>({...r,state:11+i}))]};
+test('session boundary counters split a changing-car interval at the native whole-Wh precision, never by time',()=>{
+ const before=JSON.stringify(history.result),out=attributeVehicles(snapshot,consumer,history,metered,meteredRows);
+ assert.ok(Math.abs(out.totals.private.value-.4)<1e-9);assert.ok(Math.abs(out.totals.business.value-2.6)<1e-9);
+ assert.equal(out.unknown.value,0);assert.equal(out.total.value,3);assert.equal(JSON.stringify(history.result),before);
+});
+
+test('only the measured counter segment belongs to a partial known session; uncovered growth stays unknown',()=>{
+ const d={...metered,sessions:[{number:1,start:100000,end:200000,vehicleId:'private',valid:true,startCounter:10200000,endCounter:10800000}]};
+ const out=attributeVehicles(snapshot,consumer,history,d,meteredRows);
+ assert.ok(Math.abs(out.totals.private.value-.6)<1e-9);assert.ok(Math.abs(out.unknown.value-2.4)<1e-9);
+});
+
+test('boundary gaps, counter resets, invalid identities and incompatible state deltas never invent a car split',()=>{
+ for(const d of [{...metered,counterUnit:'Wh'}, {...metered,sessions:metered.sessions.map(s=>({...s,startCounter:null,endCounter:null}))},
+  {...metered,sessions:metered.sessions.map(s=>({...s,valid:false}))}]){
+  const out=attributeVehicles(snapshot,consumer,history,d,meteredRows);assert.ok(out.unknown.value>=1);
+ }
+ const d={...metered,sessions:[metered.sessions[0],{...metered.sessions[1],vehicleId:'visitor'}]};
+ const out=attributeVehicles(snapshot,consumer,history,d,meteredRows);
+ assert.ok(Math.abs(out.totals.private.value-.4)<1e-9);assert.ok(Math.abs(out.unknown.value-2.6)<1e-9);
+ const reset={...meteredRows,'sensor.ev':meteredRows['sensor.ev'].map((r,i)=>i===1?{...r,state:9}:r)};
+ assert.ok(attributeVehicles(snapshot,consumer,history,metered,reset).unknown.value>=2);
+});
+
 test('missing, corrupt, overlapping, unregistered and too-old identities remain measured EV with unknown car',()=>{
  const cases=[null,{...data,sessions:data.sessions.map(s=>({...s,valid:false}))},{...data,sessions:[...data.sessions,{...data.sessions[0],number:3,end:900000}]},
  {...data,sessions:data.sessions.map(s=>({...s,vehicleId:'not-registered'}))},{...data,dataThrough:100}];
@@ -72,4 +100,13 @@ test('coarse history adds bounded finer EV statistics once; absent backend keeps
  const out=await loadVehicleAttributions(connection,'entry',native,snapshot,{...history,resolution:'day'},1000000,'UTC');
  assert.equal(calls.length,1);assert.deepEqual(calls[0].ids,['sensor.ev']);assert.equal(calls[0].period,'5minute');
  assert.equal(out[0].unknown.value,3);assert.equal(out[0].available,false);
+});
+
+test('counter lookbehind is kept once and never overlaps a closed hour with its five-minute tail',async()=>{
+ const ranges=[{start:0,end:3600000},{start:3600000,end:7200000},{start:7200000,end:8100000}];
+ const h={...history,range:{start:0,end:8100000},resolution:'hour',result:{...result,bins:ranges.map(range=>({range,result:{...result.bins[0].result,allocations:[{id:'ev',energy:{value:(range.end-range.start)/3600000,issues:[]}}]}}))}};
+ const calls=[],native={async statistics(ids,span,period,zone,includeState){calls.push({span,period,includeState});const size=period==='hour'?3600000:300000;return {'sensor.ev':Array.from({length:(span.end-span.start)/size},(_,i)=>({start:span.start+i*size,end:span.start+(i+1)*size,change:size/3600000,state:10+(span.start+(i+1)*size)/3600000}))};}};
+ const d={...data,dataThrough:9000000,queryStart:-3600000,sessions:[{...data.sessions[0],end:null}]};
+ const out=await loadVehicleAttributions({async callWS(){return d;}},'entry',native,snapshot,h,8500000,'UTC');
+ assert.equal(out[0].unknown.value,0);assert.equal(out[0].totals.private.value,2.25);assert.equal(calls.length,2);assert.ok(calls.every(c=>c.includeState));
 });

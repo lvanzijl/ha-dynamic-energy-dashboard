@@ -140,7 +140,7 @@ const {normalize,statisticsEnergy,qualityIssues,} = load("data/energy.ts");
                                                               
                                          
  
-                                                                          
+                                                                                                 
 const entity = (id         )               => typeof id === "string" && /^sensor\.[a-z0-9_]+$/.test(id);
 function statisticIds(config              , consumers            , interval       )           {
   const ids = [config.gridImportEnergy, config.gridExportEnergy, config.solarEnergy,
@@ -154,7 +154,8 @@ function parseRows(input         )                 {
   return input.map((row           ) => {
     if (typeof row !== "object" || row === null || typeof row.start !== "number" || typeof row.end !== "number") throw new Error("Invalid statistics interval");
     range(row);
-    return { start: row.start, end: row.end, change: typeof row.change === "number" && Number.isFinite(row.change) ? row.change : null };
+    return { start: row.start, end: row.end, change: typeof row.change === "number" && Number.isFinite(row.change) ? row.change : null,
+      ...('state' in row ? {state: typeof row.state === 'number' && Number.isFinite(row.state) ? row.state : null} : {}) };
   });
 }
 
@@ -164,7 +165,7 @@ class NativeData {
           now              ;
   constructor(connection            , now               = Date.now) { this.connection = connection; this.now = now; }
   clear()       { this.cache.clear(); }
-  statistics(ids          , interval       , period                                      , zone        )                                          {
+  statistics(ids          , interval       , period                                      , zone        , includeState = false)                                          {
     range(interval);
     ids = [...new Set(ids)].sort();
     if (!ids.length || !ids.every(entity)) throw new Error("Invalid statistic selection");
@@ -172,23 +173,23 @@ class NativeData {
     if (ids.length > 250 || Math.ceil((interval.end - interval.start) / minimumDuration) * ids.length > 50_000) {
       throw new Error("Statistics request too large; select coarser aggregation");
     }
-    const key = JSON.stringify([ids, interval, period, zone]);
+    const key = JSON.stringify([ids, interval, period, zone, includeState]);
     const cached = this.cache.get(key);
     if (cached && cached.until > this.now()) return cached.value;
     if (cached) this.cache.delete(key);
-    const value = this.fetch(ids, interval, period);
+    const value = this.fetch(ids, interval, period, includeState);
     const entry = { until: this.now() + (interval.end > this.now() - 3_600_000 ? 60_000 : 900_000), value };
     this.cache.set(key, entry);
     while (this.cache.size > 24) this.cache.delete(this.cache.keys().next().value );
     value.catch(() => { if (this.cache.get(key) === entry) this.cache.delete(key); });
     return value;
   }
-          async fetch(ids          , interval       , period        )                                          {
+          async fetch(ids          , interval       , period        , includeState         )                                          {
     const [metadata, rows] = await Promise.all([
       this.connection.callWS            ({ type: "recorder/get_statistics_metadata", statistic_ids: ids }),
       this.connection.callWS                             ({ type: "recorder/statistics_during_period",
         statistic_ids: ids, start_time: new Date(interval.start).toISOString(), end_time: new Date(interval.end).toISOString(),
-        period, units: { energy: "kWh" }, types: ["change"] }),
+        period, units: { energy: "kWh" }, types: includeState ? ["change", "state"] : ["change"] }),
     ]);
     if (!Array.isArray(metadata) || typeof rows !== "object" || rows === null) throw new Error("Invalid Recorder response");
     return Object.fromEntries(ids.map(id => {
@@ -434,7 +435,7 @@ function normalize(value         , unit        , kind                    )      
 }
                                                                                               
                                                                  
-                                                                     
+                                                                                            
 function qualityIssues(interval       , quality                   , observedFrom         )           {
   range(interval);
   const relevant = quality.filter(q => q.start < interval.end && q.end > interval.start).sort((a, b) => a.start - b.start);
@@ -1127,9 +1128,9 @@ const {queryPlan,} = load("data/dashboard.ts");
                                                                           
                                                 
 
-                                                                                                                               
+                                                                                                                                                                                         
                                   
-                                                                                                                
+                                                                                                                                     
  
                                                                                                                      
                                      
@@ -1141,6 +1142,8 @@ const {queryPlan,} = load("data/dashboard.ts");
 function parseVehicleSessions(input         , consumerId        )                  {
   if (!input || typeof input !== 'object') throw new Error('Invalid vehicle session response');
   const d = input                   ;
+  if (d.counterUnit !== undefined && d.counterUnit !== 'mWh') throw new Error('Unsupported session counter unit');
+  const counter = (v         )                => {if(v === undefined || v === null)return null;if(!Number.isSafeInteger(v)||Number(v)<0)throw new Error('Invalid session counter');return Number(v);};
   if (d.consumerId !== consumerId || !/^sensor\.[a-z0-9_]+$/.test(d.energyEntity) ||
       !Number.isFinite(d.dataThrough) || d.dataThrough < 0 || !Number.isFinite(d.queryStart) || d.queryStart > d.dataThrough || !Array.isArray(d.sessions) || d.sessions.length > 5000) throw new Error('Invalid vehicle session response');
   const seen = new Set        ();
@@ -1150,9 +1153,10 @@ function parseVehicleSessions(input         , consumerId        )               
         (s.end !== null && (!Number.isFinite(s.end) || s.end < s.start || s.end > d.dataThrough)) ||
         typeof s.valid !== 'boolean' || (s.vehicleId !== null && typeof s.vehicleId !== 'string')) throw new Error('Invalid vehicle session');
     seen.add(s.number);
-    return { number: s.number, start: s.start, end: s.end, valid: s.valid, vehicleId: s.vehicleId };
+    return { number: s.number, start: s.start, end: s.end, valid: s.valid, vehicleId: s.vehicleId,
+      startCounter:counter(s.startCounter),endCounter:counter(s.endCounter) };
   });
-  return { consumerId: d.consumerId, energyEntity: d.energyEntity, dataThrough: d.dataThrough, queryStart: d.queryStart, sessions };
+  return { consumerId: d.consumerId, energyEntity: d.energyEntity, dataThrough: d.dataThrough, queryStart: d.queryStart, sessions, counterUnit:d.counterUnit };
 }
 
 function vehicleForInterval(data                        , interval       , profileIds             )                {
@@ -1164,11 +1168,35 @@ function vehicleForInterval(data                        , interval       , profi
     (s.end ?? data.dataThrough) >= interval.end ? s.vehicleId : null;
 }
 
+function splitInterval(data                     ,row             ,left            ,ids            )                                                 {
+  const total=row.change ,none={energies:{},unknown:total};
+  if(!data||row.start<data.queryStart||row.end>data.dataThrough)return none;
+  const right=row.state??null;
+  const epsilon=1e-8*Math.max(1,total);
+  if(left!==null&&right!==null&&(!Number.isFinite(left)||!Number.isFinite(right)||right<left||Math.abs(right-left-total)>epsilon))return none;
+  const full=vehicleForInterval(data,row,ids);if(full)return {energies:{[full]:total},unknown:0};
+  if(data.counterUnit!=='mWh'||left===null||right===null||!Number.isFinite(left)||!Number.isFinite(right))return none;
+  const sessions=data.sessions.filter(s=>s.start<row.end&&(s.end??data.dataThrough)>row.start).sort((a,b)=>a.start-b.start);
+  if(sessions.some((s,i)=>!s.valid||(i>0&&(sessions[i-1] .end??data.dataThrough)>s.start)))return none;
+  // Peblar's native Wh register truncates the finer session mWh counter to whole Wh.
+  const counter=(v                      )=>v!==null&&v!==undefined&&Number.isSafeInteger(v)&&v>=0?Math.floor(v/1000)/1000:null;
+  let cursor=left,known=0;const energies                      ={};
+  for(const s of sessions){
+    let start=s.start<=row.start?left:counter(s.startCounter),end=s.end===null||s.end>=row.end?right:counter(s.endCounter);
+    if(start===null||end===null||start<cursor-epsilon||end<start-epsilon||end>right+epsilon)return none;
+    start=Math.max(cursor,start);end=Math.min(right,Math.max(start,end));cursor=end;
+    if(s.vehicleId!==null&&ids.has(s.vehicleId)){const value=end-start;energies[s.vehicleId]=(energies[s.vehicleId]??0)+value;known+=value;}
+  }
+  if(known>total+epsilon)return none;
+  const unknown=total-known;return {energies,unknown:Math.abs(unknown)<=epsilon?0:unknown};
+}
+
 function attributeVehicles(snapshot          , consumer          , history                  ,
   data                        , rows                                )                     {
   const profiles = (snapshot.vehicleProfiles ?? []).filter(p => p.consumerId === consumer.id).map(p => ({ id: p.id, name: p.name }));
   const ids = new Set(profiles.map(p => p.id));
   const totals = Object.fromEntries(profiles.map(p => [p.id, 0]));
+  const states = new Map(Object.entries(rows).map(([id,list])=>[id,new Map(list.map(r=>[r.end,r.state??null]))]));
   let total = 0, unknown = 0, known = 0, complete = history.coverage === 1;
   const useSubtotal = history.result.totals.household.value === null;
   const bins = history.result.bins.map(bin => {
@@ -1190,9 +1218,9 @@ function attributeVehicles(snapshot          , consumer          , history      
     }) && cursor === bin.range.end && Math.abs(growth - parent) <= 1e-8 * Math.max(1, parent);
     if (valid && data?.energyEntity === binding?.energyEntity) {
       for (const row of relevant) {
-        const id = vehicleForInterval(data, row, ids);
-        if (id) energies[id]  += row.change ;
-        else remainder += row.change ;
+        const split=splitInterval(data,row,states.get(binding .energyEntity)?.get(row.start)??null,ids);
+        for(const [id,value] of Object.entries(split.energies))energies[id] +=value;
+        remainder+=split.unknown;
       }
     } else remainder = parent;
     for (const id of ids) totals[id]  += energies[id] ;
@@ -1213,12 +1241,12 @@ async function loadVehicleAttributions(connection            , entryId        , 
     const sessions = connection.callWS         ({ type: 'dynamic_energy_dashboard/vehicle_sessions', entry_id: entryId,
       consumer_id: consumer.id, start: history.range.start, end: now }).then(r => parseVehicleSessions(r, consumer.id)).catch(() => null);
     let rows = history.rows ?? {};
-    if (ids.length && ['day','month'].includes(history.resolution)) {
+    if (ids.length) {
       try {
-        const plan = queryPlan(history.range, 'hour', zone);
-        const groups = await Promise.all(plan.map(p => data.statistics(ids, p.range, p.period, zone)));
-        rows = Object.fromEntries(ids.map(id => [id, groups.flatMap((g, i) => (g[id] ?? []).filter(r =>
-          r.start >= plan[i] .range.start && r.end <= plan[i] .range.end)).sort((a,b) => a.start-b.start)]));
+        const plan = queryPlan(history.range, history.resolution==='15minute'?'15minute':'hour', zone);
+        const groups = await Promise.all(plan.map(p => data.statistics(ids, {start:p.range.start-(p.period==='5minute'?300000:3600000),end:p.range.end}, p.period, zone, true)));
+        rows = Object.fromEntries(ids.map(id => [id, groups.flatMap((g,i)=>(g[id]??[]).filter(r=>
+          (r.start>=plan[i] .range.start&&r.end<=plan[i] .range.end)||(i===0&&r.end===plan[i] .range.start))).sort((a,b)=>a.start-b.start)]));
       } catch { rows = {}; }
     }
     return attributeVehicles(snapshot, consumer, history, await sessions, rows);

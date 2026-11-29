@@ -18,6 +18,12 @@ def stamp(value):
     return value
 
 
+def meter_counter(value):
+    if value is not None and (type(value) is not int or not 0 <= value <= 9007199254740991):
+        raise ValueError("Invalid session counter")
+    return value
+
+
 class VehicleProfiles:
     def __init__(self, saved=None):
         data = deepcopy(saved) if saved is not None else {"salt": secrets.token_hex(32), "profiles": []}
@@ -116,7 +122,14 @@ def validate_sessions(history, through):
         # Filtered history can carry lifetime flags. Do not guess their row indices.
         aligned = bool(flags) and len(flags) == len(history.session)
         valid = not flags[index] if aligned else not history.corrupted and not any(flags)
-        result.append({"number": number, "start": start, "end": end, "valid": valid, "_identity": token})
+        start_counter = meter_counter(getattr(item, "session_start_energy_mwh", None))
+        end_counter = meter_counter(getattr(item, "session_end_energy_mwh", None))
+        if end is None:
+            end_counter = None  # A changing live counter is not a session-end boundary.
+        if start_counter is not None and end_counter is not None and end_counter < start_counter:
+            valid = False
+        result.append({"number": number, "start": start, "end": end, "valid": valid, "_identity": token,
+                       "startCounter": start_counter, "endCounter": end_counter})
     return sorted(result, key=lambda s: (s["start"], s["number"]))
 
 
@@ -193,7 +206,8 @@ class PeblarSessions:
     async def public(self, consumer, profiles, start, end):
         result = await self.read(consumer, start, end)
         return {"consumerId": consumer["id"], "energyEntity": result["energyEntity"],
-                "dataThrough": result["through"], "queryStart": result["queryStart"],
+                "dataThrough": result["through"], "queryStart": result["queryStart"], "counterUnit": "mWh",
                 "sessions": [{"number": s["number"], "start": s["start"], "end": s["end"],
+                              "startCounter": s["startCounter"], "endCounter": s["endCounter"],
                               "valid": s["valid"], "vehicleId": profiles.match(consumer["id"], s["_identity"])}
                              for s in result["sessions"]]}

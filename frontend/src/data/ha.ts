@@ -26,7 +26,7 @@ interface Metadata {
   statistic_id: string; has_sum: boolean; unit_class?: string;
   statistics_unit_of_measurement: string;
 }
-interface NativeRow { start: number; end: number; change?: number | null }
+interface NativeRow { start: number; end: number; change?: number | null; state?: number | null }
 const entity = (id: unknown): id is string => typeof id === "string" && /^sensor\.[a-z0-9_]+$/.test(id);
 export function statisticIds(config: SourceConfig, consumers: Consumer[], interval: Range): string[] {
   const ids = [config.gridImportEnergy, config.gridExportEnergy, config.solarEnergy,
@@ -40,7 +40,8 @@ export function parseRows(input: unknown): StatisticRow[] {
   return input.map((row: NativeRow) => {
     if (typeof row !== "object" || row === null || typeof row.start !== "number" || typeof row.end !== "number") throw new Error("Invalid statistics interval");
     range(row);
-    return { start: row.start, end: row.end, change: typeof row.change === "number" && Number.isFinite(row.change) ? row.change : null };
+    return { start: row.start, end: row.end, change: typeof row.change === "number" && Number.isFinite(row.change) ? row.change : null,
+      ...('state' in row ? {state: typeof row.state === 'number' && Number.isFinite(row.state) ? row.state : null} : {}) };
   });
 }
 
@@ -50,7 +51,7 @@ export class NativeData {
   private now: () => number;
   constructor(connection: Connection, now: () => number = Date.now) { this.connection = connection; this.now = now; }
   clear(): void { this.cache.clear(); }
-  statistics(ids: string[], interval: Range, period: "5minute" | "hour" | "day" | "month", zone: string): Promise<Record<string, StatisticRow[]>> {
+  statistics(ids: string[], interval: Range, period: "5minute" | "hour" | "day" | "month", zone: string, includeState = false): Promise<Record<string, StatisticRow[]>> {
     range(interval);
     ids = [...new Set(ids)].sort();
     if (!ids.length || !ids.every(entity)) throw new Error("Invalid statistic selection");
@@ -58,23 +59,23 @@ export class NativeData {
     if (ids.length > 250 || Math.ceil((interval.end - interval.start) / minimumDuration) * ids.length > 50_000) {
       throw new Error("Statistics request too large; select coarser aggregation");
     }
-    const key = JSON.stringify([ids, interval, period, zone]);
+    const key = JSON.stringify([ids, interval, period, zone, includeState]);
     const cached = this.cache.get(key);
     if (cached && cached.until > this.now()) return cached.value;
     if (cached) this.cache.delete(key);
-    const value = this.fetch(ids, interval, period);
+    const value = this.fetch(ids, interval, period, includeState);
     const entry = { until: this.now() + (interval.end > this.now() - 3_600_000 ? 60_000 : 900_000), value };
     this.cache.set(key, entry);
     while (this.cache.size > 24) this.cache.delete(this.cache.keys().next().value!);
     value.catch(() => { if (this.cache.get(key) === entry) this.cache.delete(key); });
     return value;
   }
-  private async fetch(ids: string[], interval: Range, period: string): Promise<Record<string, StatisticRow[]>> {
+  private async fetch(ids: string[], interval: Range, period: string, includeState: boolean): Promise<Record<string, StatisticRow[]>> {
     const [metadata, rows] = await Promise.all([
       this.connection.callWS<Metadata[]>({ type: "recorder/get_statistics_metadata", statistic_ids: ids }),
       this.connection.callWS<Record<string, NativeRow[]>>({ type: "recorder/statistics_during_period",
         statistic_ids: ids, start_time: new Date(interval.start).toISOString(), end_time: new Date(interval.end).toISOString(),
-        period, units: { energy: "kWh" }, types: ["change"] }),
+        period, units: { energy: "kWh" }, types: includeState ? ["change", "state"] : ["change"] }),
     ]);
     if (!Array.isArray(metadata) || typeof rows !== "object" || rows === null) throw new Error("Invalid Recorder response");
     return Object.fromEntries(ids.map(id => {

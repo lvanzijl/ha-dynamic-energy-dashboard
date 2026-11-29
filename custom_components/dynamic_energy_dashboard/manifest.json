@@ -1,7 +1,7 @@
 {
   "domain": "dynamic_energy_dashboard",
   "name": "Dynamic Energy Dashboard",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "config_flow": true,
   "integration_type": "helper",
   "iot_class": "calculated",

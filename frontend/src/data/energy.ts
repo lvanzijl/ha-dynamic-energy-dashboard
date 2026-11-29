@@ -12,7 +12,7 @@ export function normalize(value: unknown, unit: string, kind: "energy" | "power"
 }
 export interface CounterSample { at: number; value: unknown; unit: string; issues?: string[] }
 export interface QualityInterval extends Range { status: string }
-export interface StatisticRow extends Range { change: number | null }
+export interface StatisticRow extends Range { change: number | null; state?: number | null }
 export function qualityIssues(interval: Range, quality: QualityInterval[], observedFrom?: number): string[] {
   range(interval);
   const relevant = quality.filter(q => q.start < interval.end && q.end > interval.start).sort((a, b) => a.start - b.start);
