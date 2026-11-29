@@ -97,8 +97,6 @@ def validate_sessions(history, through):
     flags = history.corrupted_session
     if not isinstance(flags, list) or any(type(flag) is not bool for flag in flags):
         raise ValueError("Invalid charger validation flags")
-    if flags and len(flags) != len(history.session):
-        raise ValueError("Inconsistent charger validation flags")
     if type(history.corrupted) is not bool:
         raise ValueError("Invalid charger validation")
     result = []
@@ -115,8 +113,9 @@ def validate_sessions(history, through):
         token = item.auth_token
         if token is not None and (not isinstance(token, str) or len(token) > 512):
             raise ValueError("Invalid session identity")
-        # A global corrupt flag without per-session evidence cannot certify any row.
-        valid = not flags[index] if flags else not history.corrupted
+        # Filtered history can carry lifetime flags. Do not guess their row indices.
+        aligned = bool(flags) and len(flags) == len(history.session)
+        valid = not flags[index] if aligned else not history.corrupted and not any(flags)
         result.append({"number": number, "start": start, "end": end, "valid": valid, "_identity": token})
     return sorted(result, key=lambda s: (s["start"], s["number"]))
 

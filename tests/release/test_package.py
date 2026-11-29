@@ -71,7 +71,7 @@ async def test_actual_ha_loader_reads_packaged_integration(tmp_path, monkeypatch
         if module_name == "custom_components.dynamic_energy_dashboard" or module_name.startswith("custom_components.dynamic_energy_dashboard."):
             monkeypatch.delitem(sys.modules, module_name)
     integration = await loader.async_get_integration(hass, "dynamic_energy_dashboard")
-    assert integration.version == "0.2.0"
+    assert integration.version == "0.2.1"
     assert integration.manifest["config_flow"] is True
     assert integration.manifest["documentation"] == "https://github.com/example-owner/example-energy#readme"
     component = await integration.async_get_component()

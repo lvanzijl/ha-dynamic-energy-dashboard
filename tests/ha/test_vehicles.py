@@ -55,9 +55,20 @@ def test_validation_retains_unknown_identity_and_corrupt_status():
     assert not validate_sessions(history(session(), corrupted=True), 400000)[0]["valid"]
 
 
+def test_filtered_sessions_accept_clean_whole_charger_validation_without_guessing_flag_indices():
+    # Actual firmware shape: 11 selected sessions, 43 lifetime validation flags.
+    selected = [session(number, 100 + number) for number in range(32, 43)]
+    assert all(s["valid"] for s in validate_sessions(history(*selected, flags=[False] * 43), 400000))
+    # A flagged lifetime row cannot safely be assigned to a selected row by position.
+    flags = [False] * 43
+    flags[0] = True
+    assert not any(s["valid"] for s in validate_sessions(history(*selected, flags=flags), 400000))
+    assert not any(s["valid"] for s in validate_sessions(history(*selected, flags=[False] * 43, corrupted=True), 400000))
+
+
 @pytest.mark.parametrize("value", [history(session(start=float("nan"))), history(session(start=True)),
     history(session(start=300, end=200)), history(session(start=1000)), history(session(), session()),
-    history(session(token=123)), history(session(), flags=[0]), history(session(), flags=[True, False])])
+    history(session(token=123)), history(session(), flags=[0])])
 def test_invalid_session_history_rejected(value):
     with pytest.raises(ValueError):
         validate_sessions(value, 400000)
